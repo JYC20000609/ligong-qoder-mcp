@@ -1,15 +1,18 @@
-#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
 # dependencies = ["tiktoken==0.12.0"]
 # ///
-"""Real end-to-end benchmark for Ligong (wall-clock latency, Brain token savings, objective quality).
+"""Real end-to-end Worker evaluation for Ligong (wall-clock latency, concurrency overlap, objective quality).
 
 Creates a realistic multi-module Python service repository + incident dataset in a temporary
-directory, runs REAL `ligong run` / `ligong batch` tasks backed by `qodercli`, and verifies:
-  1. Wall-clock duration & parallel speedup (batch vs sequential sum)
-  2. Exact Brain-visible token reduction (o200k_base via tiktoken, single-pass & multi-turn)
-  3. Objective completion quality (hidden acceptance tests, seeded bug recall, anomaly accuracy)
+directory, runs REAL `ligong run` / `ligong batch` tasks backed by `qodercli`, and measures:
+  1. Real Worker wall-clock duration & batch concurrency overlap (`sum(worker_durations) / batch_wall`)
+  2. Objective completion quality (hidden acceptance tests, per-module bug grading, structured JSON incident metrics)
+  3. Raw visible text sizes (o200k_base via tiktoken) at the delegation boundary
+
+NOTE: This harness does NOT run matched Brain-direct control sessions, so text-token ratios
+must not be reported as billed Brain token savings. For paired Brain-direct vs delegated
+billing measurements, see `benchmarks/live_brain_tokens.py`.
 
 Run:
     uv run --script benchmarks/real_eval.py
@@ -492,11 +495,12 @@ def build_incident_dataset(data_dir: Path) -> dict[str, Any]:
         "total_lines": 2400,
         "order_504_count": 0,
         "db_conn_exhausted_count": 0,
+        "incident_window_minutes": [32, 37],
         "peak_latency_service": "db-proxy",
         "peak_latency_ms": 0,
         "mem_leak_service": "auth-svc",
-        "mem_start_mb": 210,
-        "mem_end_mb": 0,
+        "mem_start_mb": 210.0,
+        "mem_end_mb": 0.0,
     }
 
     metrics_rows: list[dict[str, Any]] = []
@@ -556,8 +560,210 @@ def run_cmd(
     cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None
 ) -> tuple[int, str, str, float]:
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    proc = subprocess.run(cmd, check=False, cwd=cwd, env=env, capture_output=True, text=True)
     return proc.returncode, proc.stdout, proc.stderr, time.monotonic() - t0
+
+
+# Scenario B grades structured JSON findings per module:
+#   (module_name, expected_symbol, (line_min, line_max), topic_anchor_regex)
+_SCENARIO_B_RULES: dict[str, tuple[str, str, tuple[int, int], re.Pattern[str]]] = {
+    "bug1_auth_expiry": (
+        "review-auth",
+        "validate",
+        (51, 64),
+        re.compile(r"expires_at|_clock|\bnow\b|expir", re.IGNORECASE),
+    ),
+    "bug2_auth_revoke_clear": (
+        "review-auth",
+        "revoke_all_for_user",
+        (75, 85),
+        re.compile(r"clear|_user_index|digests|revoke", re.IGNORECASE),
+    ),
+    "bug3_vault_path_traversal": (
+        "review-vault",
+        "_resolve_safe",
+        (24, 30),
+        re.compile(r"startswith|is_relative_to|commonpath|relative_to|prefix|sibling|traversal|root_dir", re.IGNORECASE),
+    ),
+    "bug4_vault_quota": (
+        "review-vault",
+        "put",
+        (39, 51),
+        re.compile(r"total_bytes|max_total_bytes|quota|len\(data\)|cumulative", re.IGNORECASE),
+    ),
+    "bug5_metrics_percentile_index": (
+        "review-metrics",
+        "percentile",
+        (20, 28),
+        re.compile(r"indexerror|ceil|ordered\[|idx|off-by-one|100|bounds|range", re.IGNORECASE),
+    ),
+    "bug6_metrics_prune_sum": (
+        "review-metrics",
+        "_prune",
+        (52, 55),
+        re.compile(r"_sum|popleft|subtract|decrement|mean", re.IGNORECASE),
+    ),
+}
+
+_VALID_SEVERITIES = frozenset({"critical", "high", "medium", "low"})
+
+_FINDING_DENIAL_RE = re.compile(
+    r"(?:"
+    r"\b(?:no|not\s+a|zero|without)\s+(?:bug|bugs|issue|issues|defect|defects|flaw|flaws|vulnerability|problem|problems|error|errors)\b"
+    r"|\b(?:works?|handles?|checks?|validates?|enforces?|subtracts?|decrements?|updates?|clears?|revokes?|confines?|prevents?)\b"
+    r"[^.!?\n]{0,60}\b(?:correctly|properly|accurately|safely|as\s+expected|as\s+intended)\b"
+    r"|(?<!not )(?<!never )(?<!instead of )(?<!should )(?<!fails to )(?<!fail to )"
+    r"\b(?:correctly|properly|accurately|safely|already)\s+"
+    r"(?:handles?|checks?|validates?|enforces?|subtracts?|decrements?|updates?|clears?|revokes?|confines?|prevents?)\b"
+    r"|\b(?:cannot|can'?t|impossible\s+to)\s+(?:bypass|escape|exceed|overflow|trigger)\b"
+    r"|\b(?:implementation|logic|code|method|function)\s+is\s+(?:correct|safe|sound|bug-free)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _normalize_symbol(raw: str) -> str:
+    return raw.strip().removesuffix("()").split(".")[-1].strip()
+
+
+def grade_scenario_b(module_reports: dict[str, Any]) -> dict[str, bool]:
+    """Grade Scenario B strictly via structured JSON `findings` per module."""
+    findings_by_module: dict[str, list[dict[str, Any]]] = {}
+    for mod, report in module_reports.items():
+        if isinstance(report, dict):
+            payload: dict[str, Any] | None = report
+        elif isinstance(report, str):
+            payload = _extract_json_object(report, required_key="findings")
+        else:
+            payload = None
+        raw_findings = payload.get("findings") if isinstance(payload, dict) else None
+        if not isinstance(raw_findings, list):
+            findings_by_module[mod] = []
+            continue
+        valid_items: list[dict[str, Any]] = []
+        for item in raw_findings:
+            if not isinstance(item, dict):
+                continue
+            symbol = item.get("symbol")
+            line = item.get("line")
+            severity = item.get("severity")
+            root_cause = item.get("root_cause")
+            fix = item.get("fix")
+            if (
+                isinstance(symbol, str)
+                and symbol.strip()
+                and isinstance(line, int)
+                and not isinstance(line, bool)
+                and isinstance(severity, str)
+                and severity.strip().lower() in _VALID_SEVERITIES
+                and isinstance(root_cause, str)
+                and root_cause.strip()
+                and not _FINDING_DENIAL_RE.search(re.sub(r"\s+", " ", root_cause))
+                and isinstance(fix, str)
+                and fix.strip()
+            ):
+                valid_items.append(item)
+        findings_by_module[mod] = valid_items
+
+    results: dict[str, bool] = {}
+    for bug_id, (module_name, expected_symbol, (line_min, line_max), topic_re) in _SCENARIO_B_RULES.items():
+        items = findings_by_module.get(module_name, [])
+        results[bug_id] = any(
+            _normalize_symbol(item["symbol"]) == expected_symbol
+            and line_min <= item["line"] <= line_max
+            and bool(topic_re.search(f"{item['root_cause']}\n{item['fix']}"))
+            for item in items
+        )
+    return results
+
+
+def _extract_json_object(text: str, *, required_key: str | None = None) -> dict[str, Any] | None:
+    """Extract a JSON object from raw JSON or fenced ```json ... ``` blocks."""
+    if not text or not text.strip():
+        return None
+    stripped = text.strip()
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict) and (required_key is None or required_key in parsed):
+            return parsed
+    except ValueError:
+        pass
+    candidates: list[dict[str, Any]] = []
+    for match in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, flags=re.DOTALL | re.IGNORECASE):
+        try:
+            parsed = json.loads(match.group(1))
+            if isinstance(parsed, dict):
+                candidates.append(parsed)
+        except ValueError:
+            continue
+    if required_key is not None:
+        for obj in reversed(candidates):
+            if required_key in obj:
+                return obj
+        return None
+    return candidates[-1] if candidates else None
+
+
+def _exact_int(value: Any, expected: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def _exact_number(value: Any, expected: float) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and abs(float(value) - float(expected)) < 1e-6
+    )
+
+
+def grade_scenario_c(
+    *,
+    summary_json_text: str | None,
+    report_text: str,
+    result_text: str,
+    gt: dict[str, Any],
+) -> dict[str, bool]:
+    """Grade Scenario C strictly via structured JSON field equality (immune to substring spoofing)."""
+    payload: dict[str, Any] | None = None
+    for candidate in (summary_json_text or "", result_text or "", report_text or ""):
+        payload = _extract_json_object(candidate, required_key="db_conn_exhausted_count")
+        if payload is not None:
+            break
+
+    if payload is None:
+        return {
+            "db_conn_exhausted_exact": False,
+            "peak_latency_exact": False,
+            "order_504_exact": False,
+            "incident_window_exact": False,
+            "mem_leak_service_exact": False,
+            "mem_rss_exact": False,
+        }
+
+    window = payload.get("incident_window_minutes")
+    window_ok = (
+        isinstance(window, list)
+        and len(window) == 2
+        and _exact_int(window[0], gt["incident_window_minutes"][0])
+        and _exact_int(window[1], gt["incident_window_minutes"][1])
+    )
+    return {
+        "db_conn_exhausted_exact": _exact_int(
+            payload.get("db_conn_exhausted_count"), gt["db_conn_exhausted_count"]
+        ),
+        "peak_latency_exact": _exact_int(
+            payload.get("peak_latency_ms"), gt["peak_latency_ms"]
+        ),
+        "order_504_exact": _exact_int(
+            payload.get("order_504_count"), gt["order_504_count"]
+        ),
+        "incident_window_exact": window_ok,
+        "mem_leak_service_exact": payload.get("mem_leak_service") == gt["mem_leak_service"],
+        "mem_rss_exact": (
+            _exact_number(payload.get("mem_start_mb"), gt["mem_start_mb"])
+            and _exact_number(payload.get("mem_end_mb"), gt["mem_end_mb"])
+        ),
+    }
 
 
 def eval_scenario_a(repo: Path, env: dict[str, str]) -> dict[str, Any]:
@@ -584,7 +790,15 @@ def eval_scenario_a(repo: Path, env: dict[str, str]) -> dict[str, Any]:
         "`PYTHONPATH=src python3 -m unittest discover -s tests -v` to verify everything passes."
     )
 
-    _, out, err, wall = run_cmd(
+    # Snapshot pre-edit repository source BEFORE running or merging worker edits
+    # so newly created files are never double-counted in both source and diff.
+    pre_edit_source_text = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted(list((repo / "src").rglob("*.py")) + list((repo / "tests").rglob("*.py")))
+    )
+
+    t_e2e = time.monotonic()
+    _, out, err, worker_wall = run_cmd(
         ["ligong", "run", "--cwd", str(repo), "--worktree-name", "feat-rate-limiter", "-q", spec],
         env=env,
     )
@@ -682,12 +896,11 @@ if __name__ == "__main__":
             )
             merge_ok = rc_m == 0 and json.loads(out_m).get("ok", False)
 
-    repo_source_text = "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in sorted(list((repo / "src").rglob("*.py")) + list((repo / "tests").rglob("*.py")))
-    )
+    total_e2e_seconds = time.monotonic() - t_e2e
     diff_text = data.get("git_diff", "")
-    direct_single_pass = count_tokens(spec) + count_tokens(repo_source_text) + count_tokens(diff_text) + 400
+    raw_source_plus_diff_tokens = (
+        count_tokens(spec) + count_tokens(pre_edit_source_text) + count_tokens(diff_text)
+    )
     compact_return = json.dumps(
         {
             "status": data.get("status"),
@@ -699,49 +912,45 @@ if __name__ == "__main__":
         },
         ensure_ascii=False,
     )
-    ligong_brain_tokens = count_tokens(spec) + count_tokens(compact_return)
+    delegation_boundary_tokens = count_tokens(spec) + count_tokens(compact_return)
 
     return {
         "scenario": "A: Multi-file Feature + Unit Tests",
         "status": data.get("status"),
-        "wall_seconds": round(wall, 2),
+        "worker_wall_seconds": round(worker_wall, 2),
+        "total_e2e_seconds": round(total_e2e_seconds, 2),
         "turns": int(data.get("turns_completed") or 0),
         "existing_and_new_tests_pass": existing_pass,
         "hidden_acceptance_tests_pass": hidden_pass,
         "worktree_merge_ok": merge_ok,
-        "direct_single_pass_tokens": direct_single_pass,
-        "ligong_brain_tokens": ligong_brain_tokens,
-        "single_pass_saving_pct": round((1 - ligong_brain_tokens / direct_single_pass) * 100, 1)
-        if direct_single_pass
-        else 0.0,
+        "raw_source_plus_diff_tokens": raw_source_plus_diff_tokens,
+        "delegation_boundary_tokens": delegation_boundary_tokens,
+        "token_metric_note": "Raw text token sizes only (not paired billed Brain-direct session tokens).",
     }
 
 
 def eval_scenario_b(repo: Path, env: dict[str, str], work_tmp: Path) -> dict[str, Any]:
+    schema_hint = (
+        "Report ONLY concrete defects (do not list code that works correctly). "
+        "End your response with a fenced ```json``` block matching:\n"
+        '{"findings": [{"symbol": "<function_or_method_name>", "line": <int>, '
+        '"severity": "high"|"medium"|"low", "root_cause": "<concise defect>", "fix": "<minimal fix>"}]}'
+    )
     tasks = [
         {
             "name": "review-auth",
             "read_only": True,
-            "prompt": (
-                "Review `src/miniops/auth_store.py` for functional and security bugs. "
-                "List each concrete bug with exact line number, root cause, and minimal fix. Be concise."
-            ),
+            "prompt": f"Review `src/miniops/auth_store.py` for functional and security bugs. {schema_hint}",
         },
         {
             "name": "review-vault",
             "read_only": True,
-            "prompt": (
-                "Review `src/miniops/file_vault.py` for functional and security bugs. "
-                "List each concrete bug with exact line number, root cause, and minimal fix. Be concise."
-            ),
+            "prompt": f"Review `src/miniops/file_vault.py` for functional and security bugs. {schema_hint}",
         },
         {
             "name": "review-metrics",
             "read_only": True,
-            "prompt": (
-                "Review `src/miniops/metrics_agg.py` for functional and numerical bugs. "
-                "List each concrete bug with exact line number, root cause, and minimal fix. Be concise."
-            ),
+            "prompt": f"Review `src/miniops/metrics_agg.py` for functional and numerical bugs. {schema_hint}",
         },
     ]
     tasks_file = work_tmp / "batch_review.json"
@@ -767,38 +976,38 @@ def eval_scenario_b(repo: Path, env: dict[str, str], work_tmp: Path) -> dict[str
 
     results = data.get("results", [])
     seq_sum = sum(float(r.get("duration_seconds") or 0) for r in results)
-    combined_report = "\n\n".join(str(r.get("result") or "") for r in results).lower()
-
-    bug_checks = {
-        "bug1_auth_expiry": bool(re.search(r"expires_at\s*<\s*0|expir", combined_report)),
-        "bug2_auth_revoke_clear": bool(re.search(r"clear\(\)|revoke_all", combined_report)),
-        "bug3_vault_path_traversal": bool(re.search(r"startswith|is_relative_to|traversal|sibling", combined_report)),
-        "bug4_vault_quota": bool(re.search(r"total_bytes|quota|multiple files|cumulative", combined_report)),
-        "bug5_metrics_percentile_index": bool(re.search(r"indexerror|len\(ordered\)|off-by-one|p\s*==?\s*100", combined_report)),
-        "bug6_metrics_prune_sum": bool(re.search(r"_sum|popleft|subtract|prune", combined_report)),
+    module_reports: dict[str, Any] = {
+        str(r.get("name") or f"task-{idx + 1}"): r.get("result")
+        for idx, r in enumerate(results)
     }
+    bug_checks = grade_scenario_b(module_reports)
     bugs_found = sum(1 for v in bug_checks.values() if v)
+    combined_report = "\n\n".join(
+        json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else str(val or "")
+        for val in module_reports.values()
+    )
 
     reviewed_files_text = "\n".join(
         (repo / "src" / "miniops" / name).read_text(encoding="utf-8")
         for name in ("auth_store.py", "file_vault.py", "metrics_agg.py")
     )
-    direct_single_pass = count_tokens(reviewed_files_text) + count_tokens(combined_report) + 300
-    ligong_brain_tokens = count_tokens(json.dumps(tasks, ensure_ascii=False)) + count_tokens(combined_report) + 250
+    reviewed_source_tokens = count_tokens(reviewed_files_text)
+    delegation_boundary_tokens = count_tokens(json.dumps(tasks, ensure_ascii=False)) + count_tokens(
+        combined_report
+    )
 
     return {
         "scenario": "B: 3-Module Parallel Read-Only Bug Review",
         "ok": data.get("ok"),
         "parallel_wall_seconds": round(wall, 2),
-        "sequential_sum_seconds": round(seq_sum, 2),
-        "speedup": round(seq_sum / wall, 2) if wall > 0 else 1.0,
+        "worker_duration_sum_seconds": round(seq_sum, 2),
+        "concurrency_overlap_ratio": round(seq_sum / wall, 2) if wall > 0 else 1.0,
         "bugs_caught": f"{bugs_found}/6",
+        "bugs_detail": bug_checks,
         "repo_untouched_readonly": status_before == status_after,
-        "direct_single_pass_tokens": direct_single_pass,
-        "ligong_brain_tokens": ligong_brain_tokens,
-        "single_pass_saving_pct": round((1 - ligong_brain_tokens / direct_single_pass) * 100, 1)
-        if direct_single_pass
-        else 0.0,
+        "reviewed_source_tokens": reviewed_source_tokens,
+        "delegation_boundary_tokens": delegation_boundary_tokens,
+        "token_metric_note": "Raw text token sizes only (not paired billed Brain-direct session tokens).",
     }
 
 
@@ -806,11 +1015,18 @@ def eval_scenario_c(data_dir: Path, gt: dict[str, Any], env: dict[str, str], wor
     out_dir = work_tmp / "incident_report_out"
     spec = (
         "Analyze `service.log` (2,400 lines) and `memory_metrics.json` in the current directory. "
-        "Write a concise Markdown incident report to `$LIGONG_OUTPUT_DIR/report.md` (and also summarize the exact numbers in your final response) covering:\n"
-        "1. Total number of `connection pool exhausted` errors in `db-proxy` and the exact peak latency (ms) observed.\n"
-        "2. Total number of cascading `504` errors in `order-svc` and the incident time window (minutes).\n"
-        "3. Which service has a steady memory leak, including its starting RSS MB and ending RSS MB.\n"
-        "Use a quick Python script to compute exact counts — do not guess."
+        "Use a quick Python script to compute exact counts — do not guess.\n"
+        "Write TWO files inside `$LIGONG_OUTPUT_DIR`:\n"
+        "1. `$LIGONG_OUTPUT_DIR/report.md`: concise Markdown incident report covering the findings.\n"
+        "2. `$LIGONG_OUTPUT_DIR/summary.json`: strict JSON object with these exact keys and types:\n"
+        "   - `db_conn_exhausted_count`: integer count of `connection pool exhausted` errors in `db-proxy`\n"
+        "   - `peak_latency_ms`: integer maximum latency_ms observed across `db-proxy` errors\n"
+        "   - `order_504_count`: integer count of cascading `504` errors in `order-svc`\n"
+        "   - `incident_window_minutes`: 2-element integer list `[start_minute, end_minute]`\n"
+        "   - `mem_leak_service`: string name of the service with steady RSS growth\n"
+        "   - `mem_start_mb`: number (starting RSS MB of that service)\n"
+        "   - `mem_end_mb`: number (ending RSS MB of that service)\n"
+        "Also include the exact JSON object in a fenced ```json``` block in your final response."
     )
     _, out, err, wall = run_cmd(
         ["ligong", "run", "--cwd", str(data_dir), "--read-only", "--output-dir", str(out_dir), "-q", spec],
@@ -819,21 +1035,18 @@ def eval_scenario_c(data_dir: Path, gt: dict[str, Any], env: dict[str, str], wor
     data = json.loads(out) if out.strip() else {"status": "parse_error", "raw": out, "stderr": err}
 
     report_path = out_dir / "report.md"
+    summary_path = out_dir / "summary.json"
     report_exists = report_path.is_file()
+    summary_exists = summary_path.is_file()
     report_text = report_path.read_text(encoding="utf-8") if report_exists else ""
-    combined = (report_text + "\n" + str(data.get("result") or "")).lower()
-    normalized = combined.replace(",", "")
+    summary_json_text = summary_path.read_text(encoding="utf-8") if summary_exists else None
 
-    checks = {
-        "db_conn_exhausted_exact": str(gt["db_conn_exhausted_count"]) in normalized,
-        "peak_latency_exact": str(gt["peak_latency_ms"]) in normalized,
-        "order_504_exact": str(gt["order_504_count"]) in normalized,
-        "mem_leak_service": gt["mem_leak_service"] in combined,
-        "mem_end_mb_exact": (
-            str(gt["mem_end_mb"]) in normalized or str(int(gt["mem_end_mb"])) in normalized
-        ),
-        "report_written_to_output_dir": report_exists,
-    }
+    checks = grade_scenario_c(
+        summary_json_text=summary_json_text,
+        report_text=report_text,
+        result_text=str(data.get("result") or ""),
+        gt=gt,
+    )
     score = sum(1 for v in checks.values() if v)
 
     raw_data_text = (
@@ -841,8 +1054,8 @@ def eval_scenario_c(data_dir: Path, gt: dict[str, Any], env: dict[str, str], wor
         + "\n"
         + (data_dir / "memory_metrics.json").read_text(encoding="utf-8")
     )
-    direct_full = count_tokens(spec) + count_tokens(raw_data_text) + count_tokens(str(data.get("result") or ""))
-    ligong_brain_tokens = count_tokens(spec) + count_tokens(out)
+    raw_dataset_tokens = count_tokens(raw_data_text)
+    delegation_boundary_tokens = count_tokens(spec) + count_tokens(out)
 
     return {
         "scenario": "C: 2,400-Line Log + Metrics Root-Cause Analysis",
@@ -850,9 +1063,12 @@ def eval_scenario_c(data_dir: Path, gt: dict[str, Any], env: dict[str, str], wor
         "wall_seconds": round(wall, 2),
         "turns": int(data.get("turns_completed") or 0),
         "accuracy_score": f"{score}/{len(checks)}",
-        "direct_full_tokens": direct_full,
-        "ligong_brain_tokens": ligong_brain_tokens,
-        "token_saving_pct": round((1 - ligong_brain_tokens / direct_full) * 100, 1) if direct_full else 0.0,
+        "checks": checks,
+        "report_written_to_output_dir": report_exists,
+        "summary_json_written": summary_exists,
+        "raw_dataset_tokens": raw_dataset_tokens,
+        "delegation_boundary_tokens": delegation_boundary_tokens,
+        "token_metric_note": "Raw dataset size vs delegation CLI I/O only (not paired Brain-direct session billing).",
     }
 
 

@@ -9,7 +9,8 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-2.x-6B4FBB?logo=anthropic&logoColor=white)](https://modelcontextprotocol.io/)
 [![uv](https://img.shields.io/badge/Package_Manager-uv-DE5FE9?logo=astral&logoColor=white)](https://docs.astral.sh/uv/)
-[![Zero Polling](https://img.shields.io/badge/Orchestration-Zero_Polling-10B981)](#-为什么需要-ligong)
+[![CI](https://github.com/qianxunslimg/ligong-qoder-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/qianxunslimg/ligong-qoder-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10B981)](LICENSE)
 [![Default Model](https://img.shields.io/badge/Default-Qwen4--Max_(max)-2563EB)](#-环境变量)
 
 [核心痛点](#-为什么需要-ligong) •
@@ -24,25 +25,27 @@
 
 ---
 
-## 🏆 实测效果｜耗时、Token 节省与完成质量
+## 🧪 真实 Worker 端到端实测｜耗时、并发重叠与交付质量
 
-在真实重活场景（多文件功能开发、多模块并发代码审查、大体积日志与指标根因分析）下，使用默认 **`Qwen4-Max (max)`** 跑完 3 组端到端实测（`tiktoken o200k_base` 精确分词 + 自动化隐藏验收测试）：
+以下为基于 [`benchmarks/real_eval.py`](benchmarks/real_eval.py) 在临时目录执行真实 **`Qwen4-Max (max)`** Worker 的 3 组端到端任务记录（验证隔离 worktree 合并、只读沙箱并发执行与自动化隐藏验收）：
 
-| 真实场景 | 执行方式 | 耗时 & 并发加速 | 大脑直接做（单次净读写） | 委派 Ligong 后大脑开销 | 大脑 Token 节省 | 客观完成质量（自动化验收） |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **A. 多文件功能开发 + 单测**<br/>新增线程安全令牌桶限流器并接入网关 | `ligong run`<br/>隔离 worktree + `merge` | **106.9s**<br/><sub>11 轮，大脑仅交互 1 次</sub> | 11,523<br/><sub>多轮上下文累计 ≈34.6k</sub> | **5,921** | **-48.6%**<br/><sub>多轮实操 ≈ **-82.9%**</sub> | ✅ **100% 通过**<br/>原/新单测全绿、**4/4 隐藏验收测试**（含 30 线程竞态）一次过、零冲突 `merge` |
-| **B. 3 模块并发只读 Bug 审查**<br/>3 个模块共埋入 6 个隐蔽功能/安全/数值 Bug | `ligong batch`<br/>`--concurrency 3 --read-only` | **48.0s**<br/><sub>串行合计 98.3s → **`2.05×`** 加速</sub> | 4,051<br/><sub>3 轮逐文件审查 ≈2–3×</sub> | **1,818** | **-55.1%**<br/><sub>多轮实操 > **-75%**</sub> | ✅ **6/6 Bug 100% 召回**<br/>过期失效、索引误清、路径穿越、配额绕过、分位数越界、滑动窗口漏减全部命中；只读沙箱**零污染** |
-| **C. 2,400 行故障日志 + 指标根因分析**<br/>多服务级联超时 + 内存泄漏定位 | `ligong run`<br/>`--read-only --output-dir` | **52.2s**<br/><sub>6 轮直出结构化报告</sub> | **100,475** | **825** | **-99.2%**<br/><sub>净省 **99,650** tokens</sub> | ✅ **6/6 指标 100% 精确**<br/>30 次连接池耗尽、峰值 **2,540 ms**、20 次级联 504、内存泄漏 210→652.5 MB 零误差 |
+| 真实场景 | 执行方式 | Worker 耗时与并发 | 客观完成质量（自动化验收） |
+| :--- | :--- | :---: | :--- |
+| **A. 多文件功能开发 + 单测**<br/>新增线程安全令牌桶限流器并接入网关 | `ligong run`<br/>隔离 worktree + `merge` | **106.9s**<br/><sub>Worker 执行 11 轮，大脑仅等待 1 次</sub> | ✅ **100% 通过**<br/>原有与新增单测全绿、**4/4 隐藏验收测试**（含 30 线程竞态）通过、零冲突 `merge` |
+| **B. 3 模块并发只读 Bug 审查**<br/>3 个模块共埋入 6 个隐蔽功能/安全/数值 Bug | `ligong batch`<br/>`--concurrency 3 --read-only` | **48.0s**<br/><sub>3 路 Worker 耗时之和 98.3s，并发重叠比 **`2.05×`**</sub> | ✅ **历史人工核对 6/6 命中**（2026-12-14）<br/>审查报告全部指出过期校验失效、索引误清、路径穿越、配额绕过、分位数越界、滑动窗口漏减；只读沙箱**零文件改动** |
+| **C. 2,400 行故障日志 + 指标根因分析**<br/>多服务级联超时 + 内存泄漏定位 | `ligong run`<br/>`--read-only --output-dir` | **52.2s**<br/><sub>Worker 执行 6 轮，输出结构化报告</sub> | ✅ **历史人工核对一致**（2026-12-14）<br/>`report.md` 准确给出 30 次连接池耗尽、峰值 **2,540 ms**、20 次级联 504、窗口 32–37 分、内存泄漏 210→652.5 MB |
 
-> [!TIP]
-> **怎么选最划算？** 几行小改、一条 `grep` 就能搞定的轻量任务直接让大脑自己做（启动 Worker 的固定开销会抵消收益）；一旦涉及**多文件开发、多模块并行审查、大日志/数据根因分析或反复试错跑测**，交给 Ligong 既能把大脑 Token 压低 **50% ~ 99%**，又能靠 `ligong batch` 拿到 **2× 以上并发提速**，且不牺牲交付质量。
+> [!NOTE]
+> **关于统计口径的透明说明**：
+> - 上表记录的是 2026-12-14 真实 Worker 端到端执行耗时、并发重叠比与验收结果，未包含与主模型（Brain）同题直做的配对账单对照组，因此这里**不宣称具体百分比的“大脑 Token 节省”**。
+> - **什么时候适合委派？** 几行小改、一条 `grep` 就能解决的轻量任务请直接让大脑自己做（启动 Worker 的固定开销会抵消收益）；涉及**多文件功能开发、多模块并发审查、大体积日志分析或反复跑测修改**时，委派给独立 Worker 既能通过 `ligong batch` 并发提速，也能把中间读写与试错留在隔离进程内。
+> - 如需对主模型真实计费 Token 做配对对照测试（含小任务边界验证），请运行 [`benchmarks/live_brain_tokens.py`](benchmarks/live_brain_tokens.py)。
 
 <details>
-<summary>🧪 复现方法与统计口径</summary>
+<summary>🧪 复现方法与评分机制</summary>
 
-- **真实执行**：[benchmarks/real_eval.py](benchmarks/real_eval.py) 会在临时目录创建 6 模块 Python 服务仓库与 2,400 行故障数据集，真实调用 `ligong run` / `ligong batch` / `ligong merge`（Worker：`Qwen4-Max` + `max` 推理）并跑自动化隐藏验收。
-- **分词口径**：使用 `tiktoken (o200k_base)` 对大脑可见文本（任务指令、源码/日志输入、返回的 diff 与结构化摘要）精确计数；单次净读写为最保守下限（未计入多轮工具交互的历史重传，实际多轮会话中大脑省下的 Token 通常更高）。
-- **边界补充**：仓库同时保留了小任务对照组 [benchmarks/live_brain_tokens.py](benchmarks/live_brain_tokens.py)（10/100/500 行单条命令日志），用于验证“极小任务不值得委派”的边界。
+- **场景验收脚本**：[`benchmarks/real_eval.py`](benchmarks/real_eval.py) 会在临时目录构建 6 模块 Python 服务仓库与 2,400 行故障数据集，调用真实 `ligong run` / `ligong batch` / `ligong merge` 执行，并分别通过隐藏单测（场景 A）、按模块结构化 JSON `findings`（校验符号名、精确行号区间与严重度，场景 B）以及严格结构化 JSON 字段等值校验（`summary.json` 或围栏 JSON，场景 C）自动判定质量。注：上表 2026-12-14 场景 B/C 记录早于脚本升级为强制 JSON 输出（原 Markdown 审查报告与 `report.md` 结论已人工核对一致），重新运行新版脚本将按严格 JSON 结构自动验收。
+- **配对计费对照**：[`benchmarks/live_brain_tokens.py`](benchmarks/live_brain_tokens.py) 通过真实 `codex exec --json` 采集主模型 `turn.completed.usage`，对比全量直读、过滤直读与委派 Ligong 的实际主模型账单 Token。
 
 ```bash
 # 重新跑一遍真实 3 场景端到端实测（需要本机已登录 qodercli）
@@ -181,9 +184,13 @@ ligong models
 ### 2. 单任务派发 (`ligong run`)
 
 ```bash
-# ✍️ 写代码模式：默认自动建隔离 worktree + Qwen4-Max + max 推理
+# ✍️ 写代码模式：默认自动建隔离 worktree + qoder 后端 (Qwen4-Max + max 推理)
 ligong run --cwd /path/to/repo --worktree-name feat-auth \
   "在 src/auth.py 实现 JWT 校验并补全单测，完成后运行 pytest 验证"
+
+# 🧠 切换 Codex 当力工（复用同一套 worktree / 看门狗 / 进度流 / 只读沙箱 / merge；batch 支持逐项混编）
+ligong run --backend codex --cwd /path/to/repo --read-only \
+  "深度审查当前改动中的并发与边界条件问题"
 
 # 📖 只读审查。将宿主文件系统以只读方式提供给 Worker
 ligong run --cwd /path/to/repo --read-only \
@@ -294,16 +301,20 @@ ligong review <task_id>
 检查返回的 `git_diff`、`git_diff_stat` 和测试结果后，再执行合并。再次修改文件会让快照失效。执行中的任务、已被后续任务接管的工作树、未解决的索引冲突都不能用重新验收绕过。
 
 ```bash
-# ✅ 验收通过：自动提交 worktree → 合并回主分支 → 清理 worktree 与临时分支
+# ✅ 验收通过（推荐）：直接按 task_id 提交 worktree → 合并回主分支 → 清理临时分支
+ligong merge <task_id>
+
+# 🗑️ 放弃改动（推荐）：直接按 task_id 强制移除 worktree 并删掉临时分支
+ligong clean <task_id> --force
+
+# 也完全兼容显式路径参数（适合旧记录或脚本调用）
 ligong merge --repo /path/to/repo \
   --worktree ~/.cache/qoder-mcp/worktrees/my-repo/feat-auth \
   --branch qoder/feat-auth
-
-# 🗑️ 放弃改动：强制移除 worktree 并删掉临时分支
-ligong clean --repo /path/to/repo \
-  --worktree ~/.cache/qoder-mcp/worktrees/my-repo/feat-auth \
-  --branch qoder/feat-auth --force
 ```
+
+> [!TIP]
+> `ligong run` / `batch` / `wait` 的终端 `stdout` 默认输出精简 JSON（自动省略 `null`/空字段以减少大脑 Token 消耗；落盘 `result.json` 仍保留 100% 全量字段，需要完整终端输出可加 `--full-json`）。`ligong doctor` 会同时检查 `qodercli`、`git` 与 `bwrap` 只读沙箱可用性。
 
 合并前请检查完整差异，特别留意 `[truncated]`、二进制文件和新增文件。目标仓库必须干净且仍在任务启动时的分支上。工作树、分支或已审查的内容发生变化时，先重新核对，必要时在原工作树用 `--no-worktree` 续修。旧版本创建且缺少任务元数据的工作树需手工核对后通过 Git 处理。
 
@@ -427,6 +438,11 @@ ligong stats --stats-file /path/to/stats.jsonl
 | `QODER_DEFAULT_MODEL` | `Qwen4-Max` | 默认调用的 Qoder 模型（显式传 `-m` 可覆盖） |
 | `QODER_DEFAULT_REASONING_EFFORT` | `max` | 默认思考深度（如 `low` / `medium` / `high` / `xhigh` / `max`，置空则不传） |
 | `QODERCLI_BIN` | 自动探测 `PATH` / `~/.local/bin/qodercli` | 自定义 `qodercli` 可执行文件路径 |
+| `LIGONG_DEFAULT_BACKEND` | `qoder` | 默认 Worker 后端（支持 `qoder` / `codex`，命令行 `-b` / `--backend` 可覆盖；`batch` 支持逐项混编） |
+| `CODEX_BIN` | 自动探测 `PATH` / `~/.local/bin/codex` | 自定义 `codex` CLI 路径（使用 `--backend codex` 时生效） |
+| `LIGONG_CODEX_MODEL` | 未设置（沿用 Codex 默认） | `--backend codex` 默认模型覆盖 |
+| `LIGONG_CODEX_REASONING_EFFORT` | 未设置（沿用 Codex 默认） | `--backend codex` 默认思考深度覆盖 |
+| `LIGONG_ALLOW_NESTED` | `0` | Worker 子进程默认注入 `LIGONG_WORKER=1` 禁止递归套娃；仅显式设 `1` 允许嵌套 |
 | `QODER_MCP_WORKTREE_ROOT` | `~/.cache/qoder-mcp/worktrees` | 隔离 worktree 的统一存放根目录 |
 | `LIGONG_IDLE_TIMEOUT` | `300` | 活性看门狗秒数（连续无新事件才判卡死，`0` = 关闭） |
 | `LIGONG_MAX_RUNTIME` | `3600` | 单任务总时长安全上限秒数（`0` = 不限） |
@@ -440,10 +456,18 @@ ligong stats --stats-file /path/to/stats.jsonl
 
 ```text
 ligong-qoder-mcp/
+├── .github/workflows/ci.yml # GitHub Actions CI（Python 3.10 + 3.13 测试、Ruff 与打包检查）
+├── LICENSE                  # MIT 开源协议
 ├── pyproject.toml           # 项目元数据与 ligong / ligong-mcp 入口
 ├── README.md                # 项目文档
+├── assets/
+│   └── logo.svg             # 矢量项目 Logo
+├── benchmarks/
+│   ├── real_eval.py         # 真实 3 场景端到端 Worker 评测脚本（耗时 / 并发重叠 / 结构化质量验收）
+│   └── live_brain_tokens.py # 主模型真实计费 Token 配对对照基准与复核脚本
 ├── src/ligong/
 │   ├── __init__.py
+│   ├── backends/            # 可插拔 Worker 后端适配层（qoder / codex，统一命令构建、事件流与只读挂载）
 │   ├── cli.py               # 零轮询 CLI (run / start / status / wait / jobs / stop / prune / batch / review / merge / clean / models / doctor / stats / setup)
 │   ├── jobs.py              # 增量进度落盘、持久化后台任务状态检查与优雅停机
 │   ├── server.py            # CLI 与 MCP 共用的任务调度、结果发布及 MCP 工具

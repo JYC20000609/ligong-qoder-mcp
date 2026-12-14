@@ -65,6 +65,56 @@ def command_matches(actual: str, route: str) -> bool:
         return False
 
 
+_EMPTY_STR_DROP_KEYS = frozenset({"stderr", "git_status", "git_diff_stat", "git_diff"})
+_ZERO_NOISE_DROP_KEYS = frozenset({"idle_seconds", "preexisting_files_excluded"})
+_USAGE_ZERO_DROP_KEYS = frozenset(
+    {"reported_input_tokens", "reported_output_tokens", "context_usage_ratio", "duration_api_ms"}
+)
+
+
+def _strict_equal(a, b) -> bool:
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_strict_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_strict_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _compact_projection(disk_job: dict) -> dict:
+    """Mirror `ligong.cli._compact_task_payload` exactly."""
+    out = {}
+    for key, val in disk_job.items():
+        if val is None:
+            continue
+        if key in _EMPTY_STR_DROP_KEYS and val == "":
+            continue
+        if key in _ZERO_NOISE_DROP_KEYS and not isinstance(val, bool) and val == 0:
+            continue
+        if key == "read_only" and val is False:
+            continue
+        if key == "usage" and isinstance(val, dict):
+            usage = {
+                uk: uv
+                for uk, uv in val.items()
+                if uv is not None
+                and not (uk in _USAGE_ZERO_DROP_KEYS and not isinstance(uv, bool) and uv == 0)
+            }
+            if usage:
+                out[key] = usage
+            continue
+        out[key] = val
+    return out
+
+
+def matches_disk_result(stdout_job: dict, disk_job: dict) -> bool:
+    """Verify CLI stdout JSON is either identical to disk result.json or its exact compact projection."""
+    return _strict_equal(stdout_job, disk_job) or _strict_equal(
+        stdout_job, _compact_projection(disk_job)
+    )
+
+
 def measure(events: list[dict], route: str, lines: list[str], runs: Path) -> dict:
     """只提取可公开的计数和核验结果，原始事件留在本地临时目录。"""
     usage = [e["usage"] for e in events if e.get("type") == "turn.completed" and e.get("usage")]
@@ -88,6 +138,7 @@ def measure(events: list[dict], route: str, lines: list[str], runs: Path) -> dic
         "commands": len(calls),
         "command_ok": len(calls) == 1
         and command_matches(call["command"], route)
+        and type(call["exit_code"]) is int
         and call["exit_code"] == 0,
         "answer_ok": bool(replies) and read_json(replies[-1]) == truth,
     }
@@ -96,13 +147,26 @@ def measure(events: list[dict], route: str, lines: list[str], runs: Path) -> dic
         if not isinstance(job, dict):
             job = {}
         task_id = job.get("task_id", "")
-        result_path = runs / str(task_id) / "result.json"
+        valid_task_id = isinstance(task_id, str) and re.fullmatch(r"q-[a-f0-9]{8}", task_id) is not None
+        disk_job = None
+        if valid_task_id:
+            result_path = runs / task_id / "result.json"
+            if result_path.is_file():
+                disk_job = read_json(result_path.read_text())
+        disk_usage = disk_job.get("usage", {}) if isinstance(disk_job, dict) else {}
+        job_usage = job.get("usage", {}) if isinstance(job.get("usage"), dict) else {}
+        usage_info = disk_usage if isinstance(disk_usage, dict) and disk_usage else job_usage
         data["source_ok"] = (
-            re.fullmatch(r"q-[a-f0-9]{8}", str(task_id)) is not None
-            and result_path.is_file()
-            and read_json(result_path.read_text()) == job
+            valid_task_id
+            and isinstance(disk_job, dict)
+            and matches_disk_result(job, disk_job)
+            and disk_job.get("status") == "completed"
+            and disk_job.get("read_only") is True
+            and type(disk_job.get("exit_code")) is int
+            and disk_job.get("exit_code") == 0
             and job.get("status") == "completed"
             and job.get("read_only") is True
+            and type(job.get("exit_code")) is int
             and job.get("exit_code") == 0
         )
         data["worker"] = {
@@ -112,8 +176,8 @@ def measure(events: list[dict], route: str, lines: list[str], runs: Path) -> dic
             "seconds": job.get("duration_seconds"),
             "plain_json_ok": read_json(job.get("result")) == truth,
             "content_ok": worker_content(job.get("result")) == truth,
-            "reported_input_tokens": job.get("usage", {}).get("reported_input_tokens"),
-            "reported_output_tokens": job.get("usage", {}).get("reported_output_tokens"),
+            "reported_input_tokens": usage_info.get("reported_input_tokens"),
+            "reported_output_tokens": usage_info.get("reported_output_tokens"),
         }
     else:
         target = lines if route == "full" else [line for line in lines if " ERROR " in line]

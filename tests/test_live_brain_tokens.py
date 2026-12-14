@@ -95,6 +95,70 @@ class BrainTokenBenchmarkTests(unittest.TestCase):
             events[1]["item"]["text"] = "{}"
             self.assertFalse(bench.measure(events, "delegated", lines, runs)["answer_ok"])
 
+    def test_compact_stdout_matches_full_disk_result_json(self):
+        from ligong.cli import _compact_task_payload
+
+        lines = bench.log_lines(100)
+        answer = json.dumps(bench.expected(lines))
+        full_disk = {
+            "task_id": "q-abcdef12",
+            "backend": "qoder",
+            "model": "Qwen4-Max",
+            "reasoning_effort": "max",
+            "read_only": True,
+            "status": "completed",
+            "exit_code": 0,
+            "turns_completed": 2,
+            "duration_seconds": 12.3,
+            "idle_seconds": 0,
+            "preexisting_files_excluded": 0,
+            "error": None,
+            "stderr": "",
+            "git_status": "",
+            "git_diff_stat": "",
+            "git_diff": "",
+            "result": answer,
+            "usage": {
+                "reported_input_tokens": 0,
+                "reported_output_tokens": 0,
+                "duration_api_ms": 0,
+                "context_usage_ratio": None,
+            },
+        }
+        compact_stdout = _compact_task_payload(full_disk)
+        self.assertNotEqual(compact_stdout, full_disk)
+        events = self.events("delegated", json.dumps(compact_stdout), answer)
+        with tempfile.TemporaryDirectory() as d:
+            runs = Path(d)
+            job_dir = runs / full_disk["task_id"]
+            job_dir.mkdir()
+            (job_dir / "result.json").write_text(json.dumps(full_disk), encoding="utf-8")
+            record = bench.measure(events, "delegated", lines, runs)
+            self.assertTrue(record["source_ok"])
+            self.assertTrue(record["answer_ok"])
+            self.assertEqual(record["worker"]["reported_input_tokens"], 0)
+
+            # Tampering or omitting a non-empty disk field must still fail source_ok
+            tampered = dict(compact_stdout, turns_completed=99)
+            bad_events = self.events("delegated", json.dumps(tampered), answer)
+            self.assertFalse(bench.measure(bad_events, "delegated", lines, runs)["source_ok"])
+
+            truncated = dict(compact_stdout)
+            truncated.pop("result")
+            trunc_events = self.events("delegated", json.dumps(truncated), answer)
+            self.assertFalse(bench.measure(trunc_events, "delegated", lines, runs)["source_ok"])
+
+            # Omitting non-noise zero fields (e.g. idle_timeout_seconds=0) or False vs 0 must fail
+            with_zero_timeout = dict(full_disk, idle_timeout_seconds=0)
+            self.assertFalse(bench.matches_disk_result(compact_stdout, with_zero_timeout))
+            bool_vs_int = dict(compact_stdout, exit_code=False)
+            self.assertFalse(bench.matches_disk_result(bool_vs_int, full_disk))
+
+            # Path-traversal task_id must fail without reading disk
+            bad_id = dict(compact_stdout, task_id="../escape")
+            bad_id_events = self.events("delegated", json.dumps(bad_id), answer)
+            self.assertFalse(bench.measure(bad_id_events, "delegated", lines, runs)["source_ok"])
+
     def test_summary_keeps_every_attempt_and_compares_full_sessions(self):
         import hashlib
 
