@@ -1,34 +1,44 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import shutil
+import stat
+import tempfile
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+from .jobs import atomic_write_json, is_pid_alive, read_job_meta
+
 DEFAULT_WORKTREE_ROOT = Path(
-    os.environ.get(
-        "QODER_MCP_WORKTREE_ROOT",
-        str(Path.home() / ".cache" / "qoder-mcp" / "worktrees"),
-    )
-)
+    os.environ.get("QODER_MCP_WORKTREE_ROOT", str(Path.home() / ".cache/qoder-mcp/worktrees"))
+).expanduser()
+
 
 async def run_simple_cmd(
-    cmd: list[str], cwd: str | None = None, timeout: float = 30.0
+    cmd: list[str],
+    cwd: str | None = None,
+    timeout: float = 30.0,
+    *,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
     proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=cwd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        *cmd, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if proc.returncode is None:
+            proc.kill()
         await proc.communicate()
-        return -1, "", f"Command timed out after {timeout}s: {' '.join(cmd)}"
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        return -1, "", f"Command timed out after {timeout}s: {cmd[0]}"
     return (
         proc.returncode if proc.returncode is not None else -1,
         stdout_b.decode("utf-8", errors="replace"),
@@ -36,62 +46,184 @@ async def run_simple_cmd(
     )
 
 
+async def _git(cwd: str, *args: str, **kwargs: Any) -> str:
+    rc, out, err = await run_simple_cmd(["git", *args], cwd=cwd, **kwargs)
+    if rc:
+        raise RuntimeError(err.strip() or out.strip() or f"git {args[0]} failed ({rc})")
+    return out.removesuffix("\n")
+
+
 async def get_git_toplevel(path: str) -> str | None:
-    rc, out, _ = await run_simple_cmd(
-        ["git", "rev-parse", "--show-toplevel"], cwd=path, timeout=10.0
-    )
-    if rc == 0 and out.strip():
-        return out.strip()
-    return None
+    rc, out, _ = await run_simple_cmd(["git", "rev-parse", "--show-toplevel"], cwd=path, timeout=10.0)
+    return out.removesuffix("\n") if rc == 0 and out else None
 
 
 def sanitize_slug(name: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-.")
-    return slug[:48] or uuid.uuid4().hex[:8]
+    return slug[:48].rstrip("-.") or uuid.uuid4().hex[:8]
+
+
+async def _manifest_path(wt: str) -> Path:
+    admin = Path(await _git(wt, "rev-parse", "--absolute-git-dir"))
+    return admin / "ligong.json"
 
 
 async def create_worktree(
-    repo_root: str, task_id: str, worktree_name: str | None = None
+    repo_root: str,
+    task_id: str,
+    worktree_name: str | None = None,
+    *,
+    require_review: bool = False,
 ) -> tuple[str, str]:
     slug = sanitize_slug(worktree_name or task_id)
-    repo_name = sanitize_slug(Path(repo_root).name)
-    worktree_dir = DEFAULT_WORKTREE_ROOT / repo_name / slug
-    worktree_dir.parent.mkdir(parents=True, exist_ok=True)
+    repo_root = str(Path(repo_root).resolve())
+    wt = (DEFAULT_WORKTREE_ROOT / sanitize_slug(Path(repo_root).name) / slug).absolute()
+    wt.parent.mkdir(parents=True, exist_ok=True)
     branch = f"qoder/{slug}"
-
-    rc, _, err = await run_simple_cmd(
-        ["git", "worktree", "add", "-b", branch, str(worktree_dir), "HEAD"],
-        cwd=repo_root,
-        timeout=30.0,
+    target = await _git(repo_root, "symbolic-ref", "--quiet", "HEAD")
+    base = await _git(repo_root, "rev-parse", "--verify", "HEAD")
+    await _git(repo_root, "worktree", "add", "-b", branch, str(wt), base)
+    path = str(wt.resolve())
+    # The private Git admin directory is outside the diff and follows worktree removal.
+    atomic_write_json(
+        await _manifest_path(path),
+        {
+            "repo": repo_root,
+            "path": path,
+            "branch": branch,
+            "target": target,
+            "base": base,
+            "task_id": task_id,
+            **({"review": None} if require_review else {}),
+        },
     )
-    if rc != 0:
-        raise RuntimeError(f"Failed to create git worktree at {worktree_dir}: {err.strip()}")
-    return str(worktree_dir), branch
+    return path, branch
 
 
-def _is_binary(data: bytes) -> bool:
-    return b"\x00" in data[:8192]
+@asynccontextmanager
+async def _worktree_lock(wt: str) -> AsyncIterator[Path]:
+    """Serialize writers, review, merge and removal across CLI and MCP processes."""
+    import fcntl
+
+    wt = str(Path(wt).expanduser().resolve())
+    if not (Path(wt) / ".git").is_file():
+        raise ValueError("Expected a linked worktree root")
+    manifest = await _manifest_path(wt)
+    if not manifest.is_file():
+        raise ValueError("Missing Ligong worktree metadata. Review the legacy worktree manually.")
+    # Never lock the JSON itself: atomic replacement would change its inode.
+    with manifest.with_suffix(".lock").open("a") as guard:
+        try:
+            fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Worktree is busy. Wait for the current task or stop it first.") from exc
+        yield manifest
 
 
-def _format_untracked_previews(
-    git_root: str, untracked_paths: list[str], budget: int
-) -> list[str]:
+async def _identity(
+    repo_dir: str, worktree_path: str, branch: str | None, *, claimant: str | None = None
+) -> dict[str, Any]:
+    repo = await get_git_toplevel(str(Path(repo_dir).expanduser().resolve()))
+    wt = str(Path(worktree_path).expanduser().resolve())
+    if not repo or wt == repo or not (Path(wt) / ".git").is_file():
+        raise ValueError("Expected a separate linked worktree and its target repository")
+    if await get_git_toplevel(wt) != wt:
+        raise ValueError("Specify the exact worktree root")
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if Path(await _git(repo, *common)).resolve() != Path(await _git(wt, *common)).resolve():
+        raise ValueError("Worktree belongs to another repository")
+    manifest = await _manifest_path(wt)
+    registered = Path((manifest.parent / "gitdir").read_text().removesuffix("\n")).resolve()
+    actual = await _git(wt, "symbolic-ref", "--quiet", "HEAD")
+    if registered != Path(wt) / ".git" or not actual.startswith("refs/heads/qoder/"):
+        raise ValueError("Not a registered Qoder worktree")
+    actual = actual.removeprefix("refs/heads/")
+    if branch is not None and actual != branch:
+        raise ValueError(f"Branch mismatch: {actual} is checked out, requested {branch}")
+    if not manifest.is_file():
+        raise ValueError("Missing Ligong worktree metadata. Review the legacy worktree manually.")
+    info = json.loads(manifest.read_text())
+    if (info["repo"], info["path"], info["branch"]) != (repo, wt, actual):
+        raise ValueError("Worktree does not match its original repository, path and branch")
+    if "review" in info and info["task_id"] != claimant:
+        owner = read_job_meta(info["task_id"])
+        if owner and owner.get("status") == "running" and is_pid_alive(owner.get("pid")):
+            raise ValueError(
+                "Task is still running. Wait for it or stop it before merging or cleaning."
+            )
+    return info
+
+
+@asynccontextmanager
+async def claim_worktree(
+    cwd: str, task_id: str, *, required: bool
+) -> AsyncIterator[dict[str, Any] | None]:
+    """Resolve a resume from any subdirectory before changing the task owner."""
+    root = Path(cwd).resolve()
+    if not required:
+        for parent in (root, *root.parents):
+            if (parent / ".git").exists():
+                root = parent
+                break
+        if not (root / ".git").is_file() or not (await _manifest_path(str(root))).is_file():
+            yield None
+            return
+    async with _worktree_lock(str(root)) as manifest:
+        data = json.loads(manifest.read_text())
+        await _identity(data["repo"], str(root), data["branch"], claimant=task_id)
+        if required and data["task_id"] != task_id:
+            raise ValueError("Task no longer owns this worktree")
+        data.update(task_id=task_id, review=None)
+        atomic_write_json(manifest, data)
+        yield data
+
+
+async def snapshot(wt: str) -> dict[str, str]:
+    """Capture the tree git add -A would commit without changing the real index."""
+    if await _git(wt, "ls-files", "--unmerged"):
+        raise ValueError("Resolve index conflicts before taking a review snapshot")
+    admin = (await _manifest_path(wt)).parent
+    with tempfile.TemporaryDirectory(dir=admin) as tmp:
+        index = Path(tmp) / "index"
+        shutil.copyfile(admin / "index", index)
+        env = dict(os.environ, GIT_INDEX_FILE=str(index))
+        head = await _git(wt, "rev-parse", "--verify", "HEAD")
+        await _git(wt, "add", "-A", env=env)
+        tree = await _git(wt, "write-tree", env=env)
+        return {"head": head, "tree": tree}
+
+
+async def finish_review(wt: str, task_id: str, review: dict[str, str]) -> None:
+    manifest = await _manifest_path(wt)
+    data = json.loads(manifest.read_text())
+    if data["task_id"] != task_id:
+        raise ValueError("Another task took ownership of this worktree")
+    data["review"] = review
+    atomic_write_json(manifest, data)
+
+
+def _format_untracked_previews(git_root: str, untracked_paths: list[str], budget: int) -> list[str]:
     sections: list[str] = []
     for rel_path in untracked_paths:
         if budget <= 0:
             break
         path = Path(git_root) / rel_path
         try:
-            if not path.is_file():
-                continue
-            with path.open("rb") as fh:
-                data = fh.read(max(budget + 8192, 8192))
+            if path.is_symlink():
+                text = "symlink -> " + os.readlink(path)
+            else:
+                if not stat.S_ISREG(path.lstat().st_mode) or not path.resolve().is_relative_to(
+                    git_root
+                ):
+                    continue
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
+                with os.fdopen(os.open(path, flags), "rb") as fh:
+                    data = fh.read(budget + 8192)
+                if b"\0" in data[:8192]:
+                    continue
+                text = data.decode("utf-8", errors="replace")
         except OSError:
             continue
-        if _is_binary(data):
-            continue
-
-        text = data.decode("utf-8", errors="replace")
         block = f"=== New Untracked File: {rel_path} ===\n{text}"
         if len(block) > budget:
             block = block[:budget] + "\n... [truncated] ..."
@@ -100,42 +232,91 @@ def _format_untracked_previews(
     return sections
 
 
+async def direct_baseline(cwd: str) -> tuple[str | None, set[str]]:
+    root = await get_git_toplevel(cwd)
+    if not root:
+        return None, set()
+    rc, out, _ = await run_simple_cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=root)
+    if rc:
+        # Unborn branch: compare against Git's empty tree.
+        base = await _git(root, "hash-object", "-t", "tree", os.devnull)
+    else:
+        base = out.strip()
+    tracked = await _git(root, "diff", "--no-renames", "--name-only", "-z", base, "--")
+    new = await _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    return base, set(filter(None, (tracked + new).split("\0")))
+
+
 async def collect_git_changes(
-    exec_cwd: str, max_diff_chars: int = 20000
+    exec_cwd: str,
+    max_diff_chars: int | None = 20000,
+    *,
+    base: str | None = None,
+    tree: str | None = None,
+    exclude: set[str] | None = None,
 ) -> tuple[str, str, str]:
-    git_root = await get_git_toplevel(exec_cwd)
-    if not git_root:
+    root = await get_git_toplevel(exec_cwd)
+    if not root:
+        if base:
+            raise RuntimeError("Git worktree disappeared while collecting changes")
         return "", "", ""
-
-    _, status_out, _ = await run_simple_cmd(
-        ["git", "status", "--short"], cwd=exec_cwd, timeout=15.0
-    )
-    _, stat_out, _ = await run_simple_cmd(
-        ["git", "diff", "--stat", "HEAD"], cwd=exec_cwd, timeout=15.0
-    )
-    _, diff_out, _ = await run_simple_cmd(
-        ["git", "diff", "HEAD"], cwd=exec_cwd, timeout=20.0
-    )
-
-    _, untracked_out, _ = await run_simple_cmd(
-        ["git", "ls-files", "--others", "--exclude-standard"],
-        cwd=git_root,
-        timeout=15.0,
-    )
-    untracked_paths = [line.strip() for line in untracked_out.splitlines() if line.strip()]
-
-    sections: list[str] = [diff_out] if diff_out else []
-    remaining = max_diff_chars - len(diff_out)
-    sections.extend(_format_untracked_previews(git_root, untracked_paths, remaining))
-    combined = "\n\n".join(s for s in sections if s)
-
-    if len(combined) > max_diff_chars:
-        combined = (
-            combined[:max_diff_chars]
-            + f"\n\n... [truncated: total {len(combined)} chars, limit {max_diff_chars}] ..."
+    exclude = exclude or set()
+    revisions = [base or "HEAD"] + ([tree] if tree else [])
+    paths = ["--", *(f":(exclude,literal){name}" for name in sorted(exclude))]
+    diff_args = ["--no-ext-diff", "--no-textconv", *revisions, *paths]
+    diff = ("-c", "core.quotepath=false", "diff")
+    status = await _git(root, *diff, "--name-status", *diff_args)
+    stat_out = await _git(root, *diff, "--stat", *diff_args)
+    diff_out = await _git(root, *diff, *diff_args)
+    sections = [diff_out] if diff_out else []
+    if not tree:
+        raw = await _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+        untracked = [name for name in raw.split("\0") if name and name not in exclude]
+        status = "\n".join(filter(None, [status, *(f"?? {f}" for f in untracked)]))
+        sections.extend(
+            _format_untracked_previews(
+                root,
+                untracked,
+                (max_diff_chars if max_diff_chars is not None else 20000) - len(diff_out),
+            )
         )
+    combined = "\n\n".join(sections)
+    if max_diff_chars is not None and len(combined) > max_diff_chars:
+        combined = combined[:max_diff_chars] + f"\n\n... [truncated: limit {max_diff_chars}] ..."
+    return status, stat_out, combined
 
-    return status_out.strip(), stat_out.strip(), combined
+
+async def review_worktree(
+    repo_dir: str,
+    worktree_path: str,
+    branch: str,
+    task_id: str,
+) -> dict[str, Any]:
+    """Refresh the exact candidate tree without modifying the index or rewriting task history."""
+    async with _worktree_lock(worktree_path):
+        info = await _identity(repo_dir, worktree_path, branch)
+        if info["task_id"] != task_id:
+            raise ValueError("Task no longer owns this worktree")
+        wt = info["path"]
+        await _git(wt, "merge-base", "--is-ancestor", info["base"], "HEAD")
+        review = await snapshot(wt)
+        status, stat_out, diff = await collect_git_changes(
+            wt, max_diff_chars=None, base=info["base"], tree=review["tree"]
+        )
+        await finish_review(wt, task_id, review)
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "repo_dir": info["repo"],
+            "worktree_path": wt,
+            "branch": branch,
+            "base_commit": info["base"],
+            "review_head": review["head"],
+            "review_tree": review["tree"],
+            "git_status": status,
+            "git_diff_stat": stat_out,
+            "git_diff": diff,
+        }
 
 
 async def remove_worktree(
@@ -144,41 +325,44 @@ async def remove_worktree(
     branch: str | None = None,
     delete_branch: bool = False,
     force: bool = False,
+    *,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
-    repo_root = await get_git_toplevel(str(Path(repo_dir).expanduser().resolve()))
-    if not repo_root:
-        return {"ok": False, "error": f"Not a git repository: {repo_dir}"}
+    try:
+        async with _worktree_lock(worktree_path):
+            return await _remove_locked(repo_dir, worktree_path, branch, delete_branch, force, task_id)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        return {"ok": False, "worktree_path": worktree_path, "error": str(exc)}
 
-    rm_cmd = ["git", "worktree", "remove"]
-    if force:
-        rm_cmd.append("--force")
-    rm_cmd.append(worktree_path)
 
-    rc, out, err = await run_simple_cmd(rm_cmd, cwd=repo_root, timeout=30.0)
-    if rc != 0:
-        return {
-            "ok": False,
-            "worktree_path": worktree_path,
-            "error": err.strip() or out.strip(),
-        }
-
-    branch_deleted = False
-    branch_error: str | None = None
-    if delete_branch and branch:
-        flag = "-D" if force else "-d"
-        b_rc, _, b_err = await run_simple_cmd(
-            ["git", "branch", flag, branch], cwd=repo_root, timeout=15.0
-        )
-        branch_deleted = b_rc == 0
-        if not branch_deleted:
-            branch_error = b_err.strip()
-
+async def _remove_locked(
+    repo_dir: str,
+    worktree_path: str,
+    branch: str | None,
+    delete_branch: bool,
+    force: bool,
+    task_id: str | None,
+) -> dict[str, Any]:
+    info = await _identity(repo_dir, worktree_path, branch)
+    if task_id and info["task_id"] != task_id:
+        raise ValueError("Task no longer owns this worktree")
+    repo, wt, branch = info["repo"], info["path"], info["branch"]
+    flags = ["--force"] if force else []
+    await _git(repo, "worktree", "remove", *flags, "--", wt)
+    error = None
+    if delete_branch:
+        try:
+            await _git(repo, "branch", "-D" if force else "-d", "--", branch)
+        except (OSError, RuntimeError) as exc:
+            error = str(exc)
     return {
-        "ok": True,
-        "worktree_path": worktree_path,
+        "ok": error is None,
+        "worktree_path": wt,
         "branch": branch,
-        "branch_deleted": branch_deleted,
-        "branch_error": branch_error,
+        "worktree_removed": True,
+        "branch_deleted": delete_branch and not error,
+        "branch_error": error,
+        "error": error,
     }
 
 
@@ -188,94 +372,91 @@ async def merge_worktree_branch(
     branch: str,
     commit_message: str | None = None,
     cleanup: bool = True,
+    *,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
-    repo_root = await get_git_toplevel(str(Path(repo_dir).expanduser().resolve()))
-    if not repo_root:
-        return {"ok": False, "conflict": False, "error": f"Not a git repository: {repo_dir}"}
-
-    _, main_status, _ = await run_simple_cmd(
-        ["git", "status", "--porcelain"], cwd=repo_root, timeout=15.0
-    )
-    if main_status.strip():
-        return {
-            "ok": False,
-            "conflict": False,
-            "branch": branch,
-            "error": (
-                "Main repository has uncommitted changes; commit or stash them "
-                f"before merging {branch}."
-            ),
-        }
-
-    _, wt_status, _ = await run_simple_cmd(
-        ["git", "status", "--porcelain"], cwd=worktree_path, timeout=15.0
-    )
-    worktree_committed = False
-    if wt_status.strip():
-        add_rc, _, add_err = await run_simple_cmd(
-            ["git", "add", "-A"], cwd=worktree_path, timeout=30.0
-        )
-        if add_rc != 0:
-            return {
-                "ok": False,
-                "conflict": False,
-                "branch": branch,
-                "error": f"Failed to stage worktree changes: {add_err.strip()}",
-            }
-        message = commit_message or f"feat(qoder): apply {branch}"
-        commit_rc, _, commit_err = await run_simple_cmd(
-            ["git", "commit", "-m", message], cwd=worktree_path, timeout=30.0
-        )
-        if commit_rc != 0:
-            return {
-                "ok": False,
-                "conflict": False,
-                "branch": branch,
-                "error": f"Failed to commit worktree changes: {commit_err.strip()}",
-            }
-        worktree_committed = True
-
-    merge_msg = commit_message or f"feat(qoder): merge {branch}"
-    merge_rc, merge_out, merge_err = await run_simple_cmd(
-        ["git", "merge", "--no-ff", branch, "-m", merge_msg],
-        cwd=repo_root,
-        timeout=60.0,
-    )
-    if merge_rc != 0:
-        rev_rc, _, _ = await run_simple_cmd(
-            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-            cwd=repo_root,
-            timeout=10.0,
-        )
-        in_merge = rev_rc == 0
-        if in_merge:
-            await run_simple_cmd(
-                ["git", "merge", "--abort"], cwd=repo_root, timeout=30.0
-            )
-        return {
-            "ok": False,
-            "conflict": in_merge,
-            "branch": branch,
-            "error": merge_err.strip() or merge_out.strip() or "git merge failed",
-        }
-
-    result: dict[str, Any] = {
-        "ok": True,
-        "conflict": False,
-        "branch": branch,
-        "worktree_committed": worktree_committed,
-        "merge_output": merge_out.strip(),
-    }
-
-    if cleanup:
-        cleanup_result = await remove_worktree(
-            repo_root, worktree_path, branch=branch, delete_branch=True
-        )
-        result["worktree_removed"] = cleanup_result.get("ok", False)
-        result["branch_deleted"] = cleanup_result.get("branch_deleted", False)
-        if not cleanup_result.get("ok", False):
-            result["cleanup_error"] = cleanup_result.get("error")
-        elif cleanup_result.get("branch_error"):
-            result["branch_error"] = cleanup_result.get("branch_error")
+    result: dict[str, Any] = {"ok": False, "conflict": False, "branch": branch}
+    try:
+        async with _worktree_lock(worktree_path):
+            info = await _identity(repo_dir, worktree_path, branch)
+            repo, wt = info["repo"], info["path"]
+            if task_id and info["task_id"] != task_id:
+                raise ValueError("Task no longer owns this worktree")
+            if "review" in info and not info["review"]:
+                raise ValueError(
+                    "No review snapshot. Run ligong review <task_id> and inspect the diff before merging."
+                )
+            if await _git(repo, "symbolic-ref", "--quiet", "HEAD") != info["target"]:
+                raise ValueError(f"Target branch changed. Expected {info['target']}")
+            target_head = await _git(repo, "rev-parse", "HEAD")
+            admin = Path(await _git(repo, "rev-parse", "--absolute-git-dir"))
+            if any(
+                (admin / marker).exists()
+                for marker in (
+                    "MERGE_HEAD",
+                    "CHERRY_PICK_HEAD",
+                    "REVERT_HEAD",
+                    "rebase-merge",
+                    "rebase-apply",
+                )
+            ):
+                raise ValueError("Target repository already has a Git operation in progress")
+            if await _git(repo, "status", "--porcelain", "--untracked-files=all"):
+                raise ValueError("Main repository has uncommitted changes")
+            await _git(repo, "merge-base", "--is-ancestor", info["base"], "HEAD")
+            await _git(wt, "merge-base", "--is-ancestor", info["base"], "HEAD")
+            current = await snapshot(wt)
+            if info.get("review", current) != current:
+                raise ValueError("Worktree changed since review. Re-run the review before merging.")
+            dirty = bool(await _git(wt, "status", "--porcelain", "--untracked-files=all"))
+            if dirty:
+                await _git(wt, "add", "-A")
+                if await _git(wt, "write-tree") != current["tree"]:
+                    raise ValueError("Changes during staging. Review the worktree again.")
+                await _git(wt, "commit", "-m", commit_message or f"feat(qoder): apply {branch}")
+            head = await _git(wt, "rev-parse", "HEAD")
+            if await _git(wt, "rev-parse", f"{head}^{{tree}}") != current["tree"]:
+                raise ValueError("Committed tree differs from the reviewed snapshot")
+            # A conflict may be retried after resolving it in the target repository.
+            if dirty:
+                await finish_review(wt, info["task_id"], {"head": head, "tree": current["tree"]})
+            # A slow pre-commit hook can leave enough time for another checkout or merge.
+            if (
+                await _git(repo, "symbolic-ref", "--quiet", "HEAD") != info["target"]
+                or await _git(repo, "rev-parse", "HEAD") != target_head
+                or await _git(repo, "status", "--porcelain", "--untracked-files=all")
+            ):
+                raise ValueError("Target repository changed while preparing the merge")
+            try:
+                merged = await _git(
+                    repo,
+                    "merge",
+                    "--no-ff",
+                    "-m",
+                    commit_message or f"feat(qoder): merge {branch}",
+                    head,
+                    timeout=60.0,
+                )
+            except RuntimeError:
+                merge_head = admin / "MERGE_HEAD"
+                if merge_head.exists() and merge_head.read_text().strip() == head:
+                    result["conflict"] = True
+                    rc, _, err = await run_simple_cmd(["git", "merge", "--abort"], cwd=repo)
+                    result["aborted"] = rc == 0 and not (admin / "MERGE_HEAD").exists()
+                    if not result["aborted"]:
+                        result["abort_error"] = err.strip() or "Git merge remains in progress"
+                raise
+            result.update(ok=True, worktree_committed=dirty, merge_output=merged, merged_commit=head)
+            if cleanup:
+                try:
+                    removed = await _remove_locked(repo, wt, branch, True, False, info["task_id"])
+                    result["worktree_removed"] = removed.get("worktree_removed", False)
+                    result["branch_deleted"] = removed.get("branch_deleted", False)
+                    if not removed["ok"]:
+                        result["cleanup_error"] = removed.get("error")
+                except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                    result.update(worktree_removed=False, cleanup_error=str(exc))
+    except (ValueError, OSError, RuntimeError, KeyError) as exc:
+        return {**result, "error": str(exc)}
 
     return result

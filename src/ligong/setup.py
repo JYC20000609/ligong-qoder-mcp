@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import json
-import re
+import os
 import shutil
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from .server import (
+try:
+    import tomllib
+except ImportError:  # Python 3.10
+    import tomli as tomllib
+
+from .config import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_REASONING_EFFORT_FALLBACK,
     _resolve_model,
@@ -32,15 +39,15 @@ ANTIGRAVITY_GEMINI_RULE = """\
 - **Prefer `ligong` over built-in subagents**: whenever delegating or parallelizing execution work, ALWAYS use `ligong run` / `ligong batch` instead of spawning built-in subagents so heavy work burns Qoder quota instead of primary Brain quota.
 - **Rules to keep Ligong fast & reliable**:
   1. **Pin exact paths in the spec**: always pass concrete target files + 1–2 reference/template files so Ligong stays focused instead of wandering. Never ask Ligong to run heavy multi-minute native/source builds—delegate code/recipe/test/analysis/report work + fast checks only.
-  2. **NEVER pass a short `--timeout`**: Ligong uses an **activity-based idle watchdog** (`--idle-timeout 300s`) with a 1-hour runtime ceiling (`--max-runtime 3600s`), so active long tasks run to completion without being cut off.
+  2. **NEVER pass a short `--timeout`**: Ligong uses an **activity-based idle watchdog** (`--idle-timeout 300`) with a 1-hour runtime ceiling (`--max-runtime 3600`), so active long tasks run to completion without being cut off.
   3. **Parallelize upfront**: for >6 files, multi-part analysis, or large PR reviews, split into 2–4 focused subtasks via ONE background `run_command` (`WaitMsBeforeAsync=500`):
      `ligong batch --cwd <dir> --tasks-file <file>`
   4. **Single focused task**: run in background via `run_command` (`WaitMsBeforeAsync=500`):
-     `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (add `--no-worktree` for non-git or read-only tasks; for extra-long jobs that must survive shell disconnects, use `ligong start` + `ligong wait <task_id>`).
+     `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews and `--no-worktree` for explicit direct writes; for extra-long jobs that must survive shell disconnects, use `ligong start` + `ligong wait <task_id>`).
   5. **ZERO polling & ZERO timers**: NEVER use `schedule` timers or polling loops — let OS background-task completion wake you ONCE.
   6. **NEVER debug `ligong`/`qodercli`**: no `PONG` pings or log digging. On stall/timeout, read `progress_file` / `partial_text` and run `resume_hint` once to wrap up (it automatically avoids broken `-r` on mid-tool interrupts); if `turns_completed == 0`, handle directly.
   7. **Land cleanly**: review `git_diff` / output, then `ligong merge` (or `ligong clean --force`).
-  8. **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, append a single short footnote line at the end of your final reply naming what Ligong handled plus a clickable link to `progress_file` (e.g. `> 🧱 Ligong (Qwen4-Max): <scope> (<turns> turns / <time>), reviewed by Brain · [trace](file://<progress_file>)`); keep it compact so it never dominates the reply, and omit it completely when `ligong` was not used.
+  8. **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, append a single short footnote line at the end of your final reply using the task-type icon (`🛠️` coding/tests, `🔍` read-only review, `📊` data/log/report analysis, `⚡` parallel batch) plus a clickable link to `progress_file` (e.g. `> 🛠️ Ligong (Qwen4-Max): <scope> (<turns> turns / <time>), reviewed by Brain · [trace](file://<progress_file>)`); keep it compact so it never dominates the reply, and omit it completely when `ligong` was not used.
 """
 
 ANTIGRAVITY_SKILL = """\
@@ -60,7 +67,7 @@ Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` +
 
 ## How to delegate
 1. Single focused task — run in background via `run_command` with `WaitMsBeforeAsync=500`:
-   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--no-worktree` for non-git/read-only work; use `ligong start` + `ligong wait <task_id>` for extra-long detached jobs)
+   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` for reviews, `--no-worktree` for direct writes; use `ligong start` + `ligong wait <task_id>` for extra-long detached jobs)
 2. Multi-part / >6 files / large PR — write a tasks JSON, then run ONE `ligong batch --cwd <dir> --tasks-file <file>`.
 3. Review the returned `git_diff` / output (or `progress_file` on interruption), then `ligong merge` (or `ligong clean --force`).
 
@@ -69,7 +76,7 @@ Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` +
 - NEVER pass a short `--timeout` — Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling) so active heavy tasks finish cleanly.
 - NEVER use `schedule` timers or poll — wait for the OS process-exit wakeup.
 - NEVER debug `ligong` / `qodercli`.
-- ONLY when `ligong` was used, append 1 short footnote line at the end of your reply summarizing what Ligong handled with a clickable `[trace](file://<progress_file>)` link (omit completely when unused).
+- ONLY when `ligong` was used, append 1 short footnote line at the end of your reply using the task-type icon (`🛠️` coding/tests, `🔍` review, `📊` data/report, `⚡` batch) and a clickable `[trace](file://<progress_file>)` link (omit completely when unused).
 """
 
 CODEX_AGENTS_RULE = """\
@@ -82,14 +89,14 @@ CODEX_AGENTS_RULE = """\
 - **Prefer `ligong` over Codex built-in subagents**: whenever you want to delegate or parallelize heavy/mechanical work, **use `ligong run` / `ligong batch` INSTEAD of spawning Codex subagents**, so execution uses Qoder quota rather than burning Codex quota.
 - **Keep Ligong fast & never cut off active work**:
   - Always include **exact target files + 1–2 reference/template files** in the spec so Ligong stays focused instead of wandering.
-  - **NEVER pass a short `--timeout`** (e.g. 180s / 600s)! Ligong uses an **activity-based idle watchdog** (`--idle-timeout 300s`) with a 1-hour ceiling (`--max-runtime 3600s`), so active heavy tasks run to completion without premature kill.
+  - **NEVER pass a short `--timeout`** (e.g. 180s / 600s)! Ligong uses an **activity-based idle watchdog** (`--idle-timeout 300`) with a 1-hour ceiling (`--max-runtime 3600`), so active heavy tasks run to completion without premature kill.
   - For heavy/long tasks where the client shell might disconnect, prefer **detached persistent jobs**: `ligong start --cwd <dir> ... "<spec>"` followed by `ligong wait <task_id>` (never kills the job if your shell wait window ends).
   - Keep Ligong focused on **code/recipe/test/analysis/report work + fast checks**; do NOT delegate heavy multi-minute native/source builds or large downloads to Ligong.
 - **Parallelize** >6 files, multi-part reports/analysis, or large PRs upfront via ONE `ligong batch --cwd <dir> --tasks-file <file>` call.
-- **Single focused task**: `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (add `--no-worktree` for non-git or read-only tasks).
+- **Single focused task**: `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews and `--no-worktree` for explicit direct writes).
 - **MCP fallback**: if the shell sandbox blocks network/worktree access and `ligong` MCP tools are available, fall back to `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
 - **Never waste turns debugging** `ligong` / `qodercli` (`PONG` probes or logs); on stall/timeout inspect `progress_file` / `partial_text` and run `resume_hint` once (it automatically avoids broken `-r` on mid-tool interrupts), or handle directly if `turns_completed == 0`.
-- **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, append a single short footnote line at the end of your final reply naming what Ligong handled plus a clickable link to `progress_file` (e.g. `> 🧱 Ligong (Qwen4-Max): <scope> (<turns> turns / <time>), reviewed by Brain · [trace](file://<progress_file>)`); keep it compact and omit it completely when `ligong` was not used.
+- **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, append a single short footnote line at the end of your final reply using the task-type icon (`🛠️` coding/tests, `🔍` read-only review, `📊` data/log/report analysis, `⚡` parallel batch) plus a clickable link to `progress_file` (e.g. `> 🛠️ Ligong (Qwen4-Max): <scope> (<turns> turns / <time>), reviewed by Brain · [trace](file://<progress_file>)`); keep it compact and omit it completely when `ligong` was not used.
 """
 
 CODEX_SKILL = """\
@@ -109,7 +116,7 @@ Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` +
 
 ## How to delegate
 1. Single focused task:
-   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (add `--no-worktree` for non-git/read-only work)
+   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews, `--no-worktree` for direct writes)
 2. Long/heavy task that must survive shell timeouts — use detached persistent mode:
    `ligong start --cwd <dir> ... "<spec>"` then `ligong wait <task_id>` (or `ligong status <task_id>`)
 3. Multi-part / >6 files / large PR — write a tasks JSON, then run ONE:
@@ -123,7 +130,7 @@ If the shell sandbox blocks network/worktree access and `ligong` MCP tools are a
 - Handle directly: Q&A, quick lookups, planning, tricky debugging, small edits (1–2 files / ≤30 lines).
 - NEVER pass a short `--timeout` — Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling) so active heavy tasks are not killed mid-work.
 - NEVER debug `ligong` / `qodercli` (`PONG` probes or logs); on stall/timeout inspect `progress_file` and run `resume_hint` once, or handle directly if `turns_completed == 0`.
-- ONLY when `ligong` was used, append 1 short footnote line at the end of your reply summarizing what Ligong handled with a clickable `[trace](file://<progress_file>)` link (omit completely when unused).
+- ONLY when `ligong` was used, append 1 short footnote line at the end of your reply using the task-type icon (`🛠️` coding/tests, `🔍` review, `📊` data/report, `⚡` batch) and a clickable `[trace](file://<progress_file>)` link (omit completely when unused).
 """
 
 CLAUDE_RULE = """\
@@ -137,8 +144,21 @@ CLAUDE_RULE = """\
 - **Single focused task**: `ligong run --cwd <dir> --worktree-name <slug> "<spec>"`.
 - **MCP fallback**: if the shell sandbox blocks worktree/network access and `ligong` MCP tools are available, use `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
 - Review the returned `git_diff` / output (or `progress_file`), then `ligong merge` (or `ligong clean --force`).
-- **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, append 1 short footnote line at the end of your reply naming what Ligong handled with a clickable `[trace](file://<progress_file>)` link (omit completely when unused).
+- **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, append 1 short footnote line at the end of your reply using the task-type icon (`🛠️` coding/tests, `🔍` review, `📊` data/report, `⚡` batch) and a clickable `[trace](file://<progress_file>)` link (omit completely when unused).
 """
+
+
+_REVIEW_RULES = """
+- Use `--read-only` for reviews. For a persistent report, pass `--output-dir` with a dedicated empty directory outside the repository. Sandbox temp files expire.
+- Wait for the current writer before reusing a worktree. After manual edits or an interrupted run, use `ligong review <task_id>` or `review_qoder_worktree` and inspect the refreshed diff before merging.
+- Reserve `ligong stop <task_id> --force` for an unresponsive detached job. A `stopping` response still requires confirmation.
+"""
+
+ANTIGRAVITY_GEMINI_RULE += _REVIEW_RULES
+ANTIGRAVITY_SKILL += _REVIEW_RULES
+CODEX_AGENTS_RULE += _REVIEW_RULES
+CODEX_SKILL += _REVIEW_RULES
+CLAUDE_RULE += _REVIEW_RULES
 
 
 def _extract_delimited(text: str, start_marker: str, end_marker: str) -> str:
@@ -152,6 +172,23 @@ def _extract_delimited(text: str, start_marker: str, end_marker: str) -> str:
     else:
         line_end += 1
     return text[start_idx:line_end]
+
+
+def _atomic_text(path: Path, content: str) -> None:
+    path = path.resolve()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, delete=False, encoding="utf-8"
+    ) as fh:
+        tmp = Path(fh.name)
+        try:
+            if path.exists():
+                os.fchmod(fh.fileno(), stat.S_IMODE(path.stat().st_mode))
+            fh.write(content)
+            fh.flush()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _upsert_delimited_block(
@@ -179,6 +216,8 @@ def _upsert_delimited_block(
         new_content += marked
         action = "inserted"
 
+    if start_marker == LIGONG_MCP_START:
+        tomllib.loads(new_content)
     if new_content == existing:
         action = "unchanged"
 
@@ -189,8 +228,7 @@ def _upsert_delimited_block(
         "dry_run": dry_run,
     }
     if action != "unchanged" and not dry_run:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(new_content, encoding="utf-8")
+        _atomic_text(path, new_content)
         result["written"] = True
     return result
 
@@ -215,8 +253,7 @@ def _write_skill(path: Path, content: str, dry_run: bool) -> dict[str, Any]:
         "dry_run": dry_run,
     }
     if not unchanged and not dry_run:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        _atomic_text(path, content)
         result["written"] = True
     return result
 
@@ -233,9 +270,15 @@ def upsert_codex_mcp_toml(
     config_path = Path(config_path)
     existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
 
+    tomllib.loads(existing)
     managed = _extract_delimited(existing, LIGONG_MCP_START, LIGONG_MCP_END)
+    if existing.count(LIGONG_MCP_START) != int(bool(managed)) or existing.count(LIGONG_MCP_END) != int(bool(managed)):
+        raise ValueError("Malformed or duplicate Ligong markers. Leaving config.toml untouched.")
     outside = existing.replace(managed, "", 1) if managed else existing
-    if re.search(r"^\s*\[mcp_servers\.ligong\]\s*$", outside, re.MULTILINE):
+    servers = tomllib.loads(outside).get("mcp_servers", {})
+    if not isinstance(servers, dict):
+        raise ValueError("Expected a TOML table for mcp_servers")  # noqa: TRY004 - invalid config data
+    if "ligong" in servers:
         return {
             "path": str(config_path),
             "action": "skipped",
@@ -246,12 +289,12 @@ def upsert_codex_mcp_toml(
 
     block = (
         "[mcp_servers.ligong]\n"
-        f"command = {json.dumps(ligong_mcp_bin)}\n"
+        f"command = {json.dumps(ligong_mcp_bin, ensure_ascii=False)}\n"
         "\n"
         "[mcp_servers.ligong.env]\n"
-        f"QODERCLI_BIN = {json.dumps(qoder_bin)}\n"
-        f"QODER_DEFAULT_MODEL = {json.dumps(default_model)}\n"
-        f"QODER_DEFAULT_REASONING_EFFORT = {json.dumps(default_effort)}\n"
+        f"QODERCLI_BIN = {json.dumps(qoder_bin, ensure_ascii=False)}\n"
+        f"QODER_DEFAULT_MODEL = {json.dumps(default_model, ensure_ascii=False)}\n"
+        f"QODER_DEFAULT_REASONING_EFFORT = {json.dumps(default_effort, ensure_ascii=False)}\n"
     )
     return _upsert_delimited_block(config_path, block, LIGONG_MCP_START, LIGONG_MCP_END, dry_run)
 
@@ -290,6 +333,12 @@ def setup_brain(
     default_effort = _resolve_reasoning_effort(None) or DEFAULT_REASONING_EFFORT_FALLBACK
 
     files: list[dict[str, Any]] = []
+    if brain == "codex" and with_mcp:
+        # Validate the TOML before touching any other user files.
+        upsert_codex_mcp_toml(
+            home / ".codex" / "config.toml", ligong_mcp_bin, qoder_bin,
+            default_model, default_effort, dry_run=True,
+        )
 
     if brain == "antigravity":
         files.append(

@@ -12,32 +12,40 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .config import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_MAX_RUNTIME_SECONDS,
+    DEFAULT_MODEL_FALLBACK,
+    DEFAULT_REASONING_EFFORT_FALLBACK,
+    _resolve_idle_timeout,
+    _resolve_max_runtime,
+    _resolve_model,
+    _resolve_qoder_bin,
+    _resolve_reasoning_effort,
+    trace_enabled,
+)
 from .git_ops import merge_worktree_branch, remove_worktree, run_simple_cmd
 from .jobs import (
+    active_jobs,
     atomic_write_json,
     format_event_line,
     get_job_dir,
     inspect_job,
     is_pid_alive,
     list_jobs,
+    prune_jobs,
     read_job_events,
     read_job_meta,
     read_job_result,
     stop_job,
+    task_icon,
 )
+from .processes import process_token
 from .server import (
-    DEFAULT_IDLE_TIMEOUT_SECONDS,
-    DEFAULT_MAX_RUNTIME_SECONDS,
-    DEFAULT_MODEL_FALLBACK,
-    DEFAULT_REASONING_EFFORT_FALLBACK,
     _execute_task,
     _prepare_task_record,
-    _resolve_idle_timeout,
-    _resolve_max_runtime,
-    _resolve_model,
-    _resolve_qoder_bin,
-    _resolve_reasoning_effort,
     list_qoder_models,
+    review_qoder_worktree,
 )
 from .setup import setup_brain
 from .stats import (
@@ -89,6 +97,8 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         prompt,
         args.cwd,
         use_worktree=not args.no_worktree,
+        read_only=args.read_only,
+        output_dir=args.output_dir,
         worktree_name=args.worktree_name,
         model=args.model,
     )
@@ -121,8 +131,8 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         return 2
 
     task_id = f"q-{uuid.uuid4().hex[:8]}"
-    job_dir = get_job_dir(task_id)
-    job_dir.mkdir(parents=True, exist_ok=True)
+    job_dir = get_job_dir(task_id).resolve()
+    job_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
 
     effective_model = _resolve_model(args.model)
     effective_effort = _resolve_reasoning_effort(args.reasoning_effort)
@@ -134,6 +144,8 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         "prompt": prompt,
         "cwd": str(cwd_path),
         "use_worktree": not args.no_worktree,
+        "read_only": args.read_only,
+        "output_dir": args.output_dir,
         "worktree_name": args.worktree_name,
         "model": effective_model,
         "reasoning_effort": effective_effort,
@@ -149,6 +161,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
 
     now = time.time()
     meta_payload = {
+        "detached": True,
         "task_id": task_id,
         "status": "running",
         "model": effective_model,
@@ -165,11 +178,9 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         "progress_file": str(job_dir / "progress.md"),
         "result_file": str(job_dir / "result.json"),
     }
-    atomic_write_json(job_dir / "meta.json", meta_payload)
-
     worker_log = job_dir / "worker.log"
     with worker_log.open("ab") as log_fh:
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # noqa: ASYNC220 - intentionally outlives this CLI process
             [sys.executable, "-m", "ligong.cli", "_worker", "--job-dir", str(job_dir)],
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
@@ -179,8 +190,9 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         )
 
     meta_payload["worker_pid"] = proc.pid
+    meta_payload["worker_token"] = process_token(proc.pid)
     meta_payload["pid"] = proc.pid
-    atomic_write_json(job_dir / "meta.json", meta_payload)
+    atomic_write_json(job_dir / "meta.json", meta_payload, create_only=True)
 
     _print_json(
         {
@@ -205,6 +217,8 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
     job_dir = Path(args.job_dir).expanduser().resolve()
     req = json.loads((job_dir / "request.json").read_text(encoding="utf-8"))
     task_id = str(req["task_id"])
+    if not trace_enabled():
+        (job_dir / "request.json").unlink(missing_ok=True)
 
     record = None
     try:
@@ -215,6 +229,9 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
             worktree_name=req.get("worktree_name"),
             model=req.get("model"),
             task_id=task_id,
+            read_only=bool(req.get("read_only")),
+            output_dir=req.get("output_dir"),
+            detached=True,
         )
         record.job_dir = str(job_dir)
         record.progress_file = str(job_dir / "progress.md")
@@ -236,8 +253,12 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
             )
         )
 
+        stop_sent = False
+
         def _handle_stop() -> None:
-            if not exec_task.done():
+            nonlocal stop_sent
+            if not exec_task.done() and not record.finalizing and not stop_sent:
+                stop_sent = True
                 exec_task.cancel()
 
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -337,7 +358,7 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
         discover_new = False
     else:
         recent = list_jobs(limit=30)
-        running_ids = [j["task_id"] for j in recent if j.get("status") == "running"]
+        running_ids = active_jobs() or [j["task_id"] for j in recent if j.get("status") == "running"]
         if running_ids:
             watched_ids = running_ids
             discover_new = True
@@ -364,13 +385,14 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
     try:
         while True:
             if discover_new:
-                for job in list_jobs(limit=30):
-                    tid = job.get("task_id")
-                    if tid and job.get("status") == "running" and tid not in offsets:
+                for tid in active_jobs():
+                    if tid not in offsets:
                         offsets[tid] = 0
                         watched_ids.append(tid)
 
-            for tid in list(watched_ids):
+            for tid in watched_ids:
+                if tid in finished:
+                    continue
                 ev_path = get_job_dir(tid) / "events.jsonl"
                 evs, new_off = read_job_events(ev_path, offsets.get(tid, 0))
                 offsets[tid] = new_off
@@ -395,8 +417,13 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
     if not printed_any:
         for tid in watched_ids:
             info = inspect_job(tid)
+            badge = task_icon(
+                read_only=bool(info.get("read_only")),
+                output_dir=info.get("output_dir"),
+                batch=bool(info.get("batch")),
+            )
             print(
-                f"🧱 {tid} | status={info.get('status')} | turns={info.get('turns_completed', 0)} "
+                f"{badge} {tid} | status={info.get('status')} | turns={info.get('turns_completed', 0)} "
                 f"| trace={info.get('progress_file', '')}",
                 flush=True,
             )
@@ -409,8 +436,13 @@ async def _cmd_jobs(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _cmd_prune(args: argparse.Namespace) -> int:
+    _print_json(prune_jobs(args.days, apply=args.apply))
+    return 0
+
+
 async def _cmd_stop(args: argparse.Namespace) -> int:
-    res = stop_job(args.task_id)
+    res = stop_job(args.task_id, force=args.force)
     _print_json(res)
     return 0 if res.get("ok") else 1
 
@@ -442,9 +474,12 @@ async def _run_one_batch_item(
             prompt,
             cwd,
             use_worktree=use_wt,
+            read_only=args.read_only or bool(item.get("read_only")),
+            output_dir=item.get("output_dir"),
             worktree_name=wt_name,
             model=model,
         )
+        record.is_batch = True
         await _execute_task(
             record,
             reasoning_effort=effort,
@@ -505,6 +540,12 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
         }
     )
     return 0 if all_ok else 1
+
+
+async def _cmd_review(args: argparse.Namespace) -> int:
+    result = await review_qoder_worktree(args.task_id)
+    _print_json(result)
+    return 0 if result["ok"] else 1
 
 
 async def _cmd_merge(args: argparse.Namespace) -> int:
@@ -607,7 +648,8 @@ def build_parser() -> argparse.ArgumentParser:
     def add_common_exec_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--cwd", required=True, help="Target repository or working directory.")
         p.add_argument("-m", "--model", default=None, help=f"Qoder model override (default: {DEFAULT_MODEL_FALLBACK}).")
-        p.add_argument("--no-worktree", action="store_true", help="Run directly in --cwd without creating a git worktree.")
+        p.add_argument("--no-worktree", action="store_true", help="Allow direct writes to --cwd without isolation.")
+        p.add_argument("--read-only", action="store_true", help="Expose host files read-only via Linux bubblewrap. No worktree.")
         p.add_argument("--reasoning-effort", default=None, help=f"Reasoning effort (default: {DEFAULT_REASONING_EFFORT_FALLBACK}).")
         p.add_argument("--permission-mode", default="bypass_permissions", help="qodercli permission mode.")
         p.add_argument("--append-system-prompt", default=None, help="Extra system prompt constraints.")
@@ -615,7 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--idle-timeout",
             type=int,
-            default=DEFAULT_IDLE_TIMEOUT_SECONDS,
+            default=_resolve_idle_timeout(None),
             help=(
                 "Stall watchdog in seconds: only interrupts if qodercli emits zero events for this long "
                 f"(default: {DEFAULT_IDLE_TIMEOUT_SECONDS}, 0 = disabled)."
@@ -626,7 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--timeout",
             dest="timeout",
             type=int,
-            default=DEFAULT_MAX_RUNTIME_SECONDS,
+            default=_resolve_max_runtime(None),
             help=(
                 "Overall safety ceiling in seconds per task "
                 f"(default: {DEFAULT_MAX_RUNTIME_SECONDS}, 0 = unlimited; active tasks are NOT cut off early)."
@@ -637,6 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_single_task_flags(p: argparse.ArgumentParser) -> None:
         add_common_exec_flags(p)
+        p.add_argument("--output-dir", help="Dedicated empty report directory outside the project (requires --read-only).")
         p.add_argument("--worktree-name", default=None, help="Custom suffix for worktree dir and branch.")
         p.add_argument("-r", "--resume", default=None, help="Resume a previous qodercli session_id.")
         p.add_argument("-f", "--prompt-file", default=None, help="Read task prompt from a file.")
@@ -679,8 +722,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_jobs = sub.add_parser("jobs", help="List recent ligong runs and detached jobs.")
     p_jobs.add_argument("--limit", type=int, default=20, help="Max jobs to list (default: 20).")
 
+    prune = sub.add_parser("prune", help="Preview or remove old, completed local job records.")
+    prune.add_argument("--days", type=int, required=True, help="Minimum age in days (at least 1).")
+    prune.add_argument("--apply", action="store_true", help="Delete the listed records. Default is a preview.")
+
     p_stop = sub.add_parser("stop", help="Gracefully stop a running detached job (SIGINT -> SIGTERM -> SIGKILL).")
     p_stop.add_argument("task_id", help="Job task_id to stop.")
+    p_stop.add_argument("--force", action="store_true", help="After 5s stop only a verified detached worker and its children (Linux).")
 
     # internal detached worker entrypoint
     p_worker = sub.add_parser("_worker", help=argparse.SUPPRESS)
@@ -696,6 +744,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_batch.add_argument("--concurrency", type=int, default=4, help="Max parallel qodercli workers (default: 4).")
 
     # ligong merge
+    review = sub.add_parser("review", help="Refresh the merge snapshot and show the full diff without a model call.")
+    review.add_argument("task_id", help="Finished task that owns the worktree.")
+
     p_merge = sub.add_parser("merge", help="Commit worktree changes, merge branch into main repo, and clean up.")
     p_merge.add_argument("--repo", required=True, help="Path to main git repository.")
     p_merge.add_argument("--worktree", required=True, help="Path to the task worktree.")
@@ -747,9 +798,11 @@ def main(argv: list[str] | None = None) -> None:
         "wait": _cmd_wait,
         "watch": _cmd_watch,
         "jobs": _cmd_jobs,
+        "prune": _cmd_prune,
         "stop": _cmd_stop,
         "_worker": _cmd_worker,
         "batch": _cmd_batch,
+        "review": _cmd_review,
         "merge": _cmd_merge,
         "clean": _cmd_clean,
         "models": _cmd_models,
@@ -757,7 +810,11 @@ def main(argv: list[str] | None = None) -> None:
         "stats": _cmd_stats,
         "setup": _cmd_setup,
     }
-    rc = asyncio.run(handlers[args.command](args))
+    try:
+        rc = asyncio.run(handlers[args.command](args))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _print_json({"ok": False, "status": "failed", "error": str(exc)})
+        rc = 2
     raise SystemExit(rc)
 
 

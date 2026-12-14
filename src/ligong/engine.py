@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+import time
+from pathlib import Path
+
+from .config import _build_qoder_command, read_only_command
+from .events import _ingest_stream_line
+from .tasks import TaskRecord, _write_task_meta
+
+
+def _signal_group(proc: asyncio.subprocess.Process, sig: int) -> bool:
+    # Only this executor owns the fresh session. Its leader can exit before its children.
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+    if proc.returncode is not None:
+        return False
+    if sig:
+        proc.send_signal(sig)
+    return True
+
+
+async def _terminate_process_gracefully(
+    proc: asyncio.subprocess.Process,
+    *,
+    grace_sigint_seconds: float = 5.0,
+    grace_sigterm_seconds: float = 5.0,
+) -> str:
+    """Stop the owned group, including children that outlive the group leader."""
+    last = "exited"
+    for sig, grace, label in (
+        (signal.SIGINT, grace_sigint_seconds, "sigint"),
+        (signal.SIGTERM, grace_sigterm_seconds, "sigterm"),
+        (signal.SIGKILL, 0, "sigkill"),
+    ):
+        if not _signal_group(proc, sig):
+            break
+        last = label
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            if proc.returncode is not None and not _signal_group(proc, 0):
+                return last
+            await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    # asyncio's wait() may also wait on inherited pipes, so bound the drain time.
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+    except asyncio.TimeoutError:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    return last
+
+
+_TAIL_LIMIT = 64 * 1024
+
+
+async def _read_stream_events(stream: asyncio.StreamReader, record: TaskRecord) -> None:
+    while raw := await stream.readline():
+        _ingest_stream_line(record, raw.decode("utf-8", errors="replace"))
+
+
+async def _read_all_stderr(stream: asyncio.StreamReader, record: TaskRecord) -> None:
+    # Diagnostics can repeat indefinitely without any actual progress.
+    tail = bytearray()
+    truncated = False
+    while chunk := await stream.read(16384):
+        tail.extend(chunk)
+        if len(tail) > _TAIL_LIMIT:
+            del tail[:-_TAIL_LIMIT]
+            truncated = True
+    prefix = "[stderr truncated]\n" if truncated else ""
+    record.stderr = prefix + tail.decode("utf-8", errors="replace").strip()
+
+
+async def _drain(stream: asyncio.StreamReader) -> None:
+    while await stream.read(65536):
+        pass
+
+
+async def run_process(
+    record: TaskRecord,
+    *,
+    permission_mode: str,
+    resume_session_id: str | None,
+    append_system_prompt: str | None,
+    strict_mcp_config: bool,
+    grace_sigint_seconds: float,
+    grace_sigterm_seconds: float,
+) -> str:
+    if record.read_only:
+        output = (
+            f"Write any requested report only to {record.output_dir} ($LIGONG_OUTPUT_DIR)."
+            if record.output_dir
+            else "Return the report in your final answer."
+        )
+        append_system_prompt = (
+            f"{append_system_prompt or ''}\nReview only. Project files are read-only. "
+            f"Temporary files are discarded. {output}"
+        ).strip()
+    cmd = _build_qoder_command(
+        record.prompt,
+        record.exec_cwd,
+        model=record.model,
+        reasoning_effort=record.reasoning_effort,
+        permission_mode=permission_mode,
+        resume_session_id=resume_session_id,
+        append_system_prompt=append_system_prompt,
+        strict_mcp_config=strict_mcp_config,
+    )
+    if record.read_only:
+        cmd = read_only_command(cmd, cwd=record.exec_cwd, output_dir=record.output_dir)
+    stop = Path(record.job_dir, "stop.request") if record.job_dir else None
+    if stop and stop.exists():
+        raise asyncio.CancelledError
+    idle, ceiling = record.idle_timeout_seconds, record.max_runtime_seconds
+    if idle < 0 or ceiling < 0:
+        raise ValueError("Timeout values must be non-negative")
+    start = record.last_event_at = time.monotonic()
+    record.last_event_ts = time.time()
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=record.exec_cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+        limit=10 * 1024 * 1024,
+    )
+    record._proc = proc
+    _write_task_meta(record)
+    assert proc.stdout is not None and proc.stderr is not None
+    stdout = asyncio.create_task(_read_stream_events(proc.stdout, record))
+    stderr = asyncio.create_task(_read_all_stderr(proc.stderr, record))
+    waiter = asyncio.create_task(proc.wait())
+    pending = {stdout, stderr, waiter}
+    try:
+        while pending:
+            now = time.monotonic()
+            if stop and stop.exists():
+                raise asyncio.CancelledError
+            delay = 0.5
+            for limit, since, reason in (
+                (idle, record.last_event_at, "idle_timeout"),
+                (ceiling, start, "max_runtime"),
+            ):
+                if limit > 0:
+                    remaining = limit - (now - since)
+                    if remaining <= 0:
+                        record.timeout_reason = reason
+                        record.error = f"qodercli {reason} after {limit:g}s ({record.last_activity})"
+                        return "timeout"
+                    delay = min(delay, remaining)
+            done, pending = await asyncio.wait(
+                pending, timeout=delay, return_when=asyncio.FIRST_COMPLETED
+            )
+            for finished in done:
+                finished.result()  # Surface a reader exception before waiting for process exit.
+
+        if proc.returncode or record.error:
+            record.error = record.error or f"qodercli exited with code {proc.returncode}"
+            return "failed"
+        if record.result is None:
+            record.error = "qodercli exited without a valid final result event"
+            return "failed"
+        return "completed"
+    finally:
+        if pending or proc.returncode is None:
+            # A failed readline (e.g. overlong line) must not leave a paused pipe blocking wait().
+            drains = [
+                asyncio.create_task(_drain(pipe))
+                for reader, pipe in ((stdout, proc.stdout), (stderr, proc.stderr))
+                if reader.done() and not pipe.at_eof()
+            ]
+            record.termination_method = await _terminate_process_gracefully(
+                proc,
+                grace_sigint_seconds=grace_sigint_seconds,
+                grace_sigterm_seconds=grace_sigterm_seconds,
+            )
+            readers = [stdout, stderr, waiter, *drains]
+            _, unfinished = await asyncio.wait(readers, timeout=1.0)
+            for task in unfinished:
+                task.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+        record.exit_code = proc.returncode
+        record._proc = None

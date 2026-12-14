@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from ligong.cli import build_parser
-from ligong.jobs import inspect_job, list_jobs, stop_job
+from ligong.jobs import format_event_line, inspect_job, list_jobs, stop_job, task_icon
 from ligong.server import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
@@ -455,12 +455,25 @@ time.sleep(60)
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(proc.returncode, 1)
             out = json.loads(proc.stdout)
             self.assertFalse(out["ok"])
             self.assertEqual(out["results"][0]["status"], "failed")
             self.assertIn("JSON object", out["results"][0]["error"])
+
+    def test_semantic_task_icons(self) -> None:
+        self.assertEqual(task_icon(), "🛠️")
+        self.assertEqual(task_icon(read_only=True), "🔍")
+        self.assertEqual(task_icon(read_only=True, output_dir="/tmp/out"), "📊")
+        self.assertEqual(task_icon(batch=True), "⚡")
+        line = format_event_line({"kind": "start", "label": "rev", "read_only": True})
+        self.assertIn("🔍 rev", line)
+        line_rep = format_event_line(
+            {"kind": "start", "label": "rep", "read_only": True, "output_dir": "/tmp/out"}
+        )
+        self.assertIn("📊 rep", line_rep)
 
     def test_toml_string_escaping(self) -> None:
         with tempfile.TemporaryDirectory() as d:

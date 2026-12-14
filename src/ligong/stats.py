@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,15 +43,15 @@ def estimate_tokens(text: str) -> int:
             cjk += 1
         else:
             other += 1
-    return int(round(cjk * 1.2 + other / 4))
+    return round(cjk * 1.2 + other / 4)
 
 
 def record_task_stats(entry: dict[str, Any], stats_file: Path | None = None) -> None:
     path = stats_file or _default_stats_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = dict(entry)
     data.setdefault("timestamp", time.time())
-    with path.open("a", encoding="utf-8") as fh:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
@@ -60,21 +61,22 @@ def load_stats(days: int | None = None, stats_file: Path | None = None) -> list[
         return []
     cutoff = time.time() - days * 86400 if days else None
     entries: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if cutoff is not None:
-            ts = obj.get("timestamp")
-            if not isinstance(ts, (int, float)) or ts < cutoff:
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
                 continue
-        entries.append(obj)
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if cutoff is not None:
+                ts = obj.get("timestamp")
+                if not isinstance(ts, (int, float)) or ts < cutoff:
+                    continue
+            entries.append(obj)
     return entries
 
 
@@ -84,6 +86,7 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "completed_tasks": 0,
         "failed_tasks": 0,
         "timeout_tasks": 0,
+        "cancelled_tasks": 0,
         "total_turns": 0,
         "total_duration_seconds": 0.0,
         "total_api_ms": 0,
@@ -103,6 +106,8 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
             summary["failed_tasks"] += 1
         elif status == "timeout":
             summary["timeout_tasks"] += 1
+        elif status == "cancelled":
+            summary["cancelled_tasks"] += 1
 
         turns = int(entry.get("turns_completed") or 0)
         duration = float(entry.get("duration_seconds") or 0)
@@ -160,6 +165,24 @@ def _to_text(value: Any) -> str:
     return ""
 
 
+def _in_window(event: dict[str, Any], cutoff: float | None, fallback: float) -> bool:
+    if cutoff is None:
+        return True
+    stamp = event.get("timestamp", event.get("ts"))
+    if isinstance(stamp, (int, float)):
+        return (stamp / 1000 if stamp > 1e12 else stamp) >= cutoff
+    if isinstance(stamp, str):
+        try:
+            dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp() >= cutoff
+        except ValueError:
+            pass
+    # Older exports lack timestamps. Keep the historical file-level fallback.
+    return fallback >= cutoff
+
+
 def summarize_brain_transcripts(
     brain_dir: Path | None = None, days: int | None = None
 ) -> dict[str, Any]:
@@ -177,9 +200,8 @@ def summarize_brain_transcripts(
     cutoff = time.time() - days * 86400 if days else None
     for file in brain_dir.glob("*/.system_generated/logs/transcript.jsonl"):
         try:
-            if cutoff is not None and file.stat().st_mtime < cutoff:
-                continue
-            summary["conversations"] += 1
+            mtime = file.stat().st_mtime
+            counted = False
             with file.open("r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     if '"USER_INPUT"' not in line and '"PLANNER_RESPONSE"' not in line:
@@ -190,6 +212,11 @@ def summarize_brain_transcripts(
                         continue
                     if not isinstance(obj, dict):
                         continue
+                    if not _in_window(obj, cutoff, mtime):
+                        continue
+                    if not counted:
+                        summary["conversations"] += 1
+                        counted = True
                     etype = obj.get("type")
                     if etype == "USER_INPUT":
                         summary["user_messages"] += 1
@@ -233,10 +260,9 @@ def summarize_codex_sessions(
     cutoff = time.time() - days * 86400 if days else None
     for file in codex_dir.glob("**/*.jsonl"):
         try:
-            if cutoff is not None and file.stat().st_mtime < cutoff:
-                continue
-            summary["sessions"] += 1
-            last_token_count: dict[str, Any] | None = None
+            mtime = file.stat().st_mtime
+            counted = False
+            previous: dict[str, int] = {}
             with file.open("r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     if '"token_count"' not in line and '"task_complete"' not in line:
@@ -251,24 +277,27 @@ def summarize_codex_sessions(
                     if not isinstance(payload, dict):
                         continue
                     ptype = payload.get("type")
-                    if ptype == "task_complete":
+                    inside = _in_window(obj, cutoff, mtime)
+                    if inside and not counted:
+                        summary["sessions"] += 1
+                        counted = True
+                    if ptype == "task_complete" and inside:
                         summary["tasks_completed"] += 1
                     elif ptype == "token_count":
                         info = payload.get("info")
-                        if isinstance(info, dict) and isinstance(
-                            info.get("total_token_usage"), dict
-                        ):
-                            last_token_count = info["total_token_usage"]
-            if last_token_count:
-                summary["input_tokens"] += _to_int(last_token_count.get("input_tokens", 0))
-                summary["cached_input_tokens"] += _to_int(
-                    last_token_count.get("cached_input_tokens", 0)
-                )
-                summary["output_tokens"] += _to_int(last_token_count.get("output_tokens", 0))
-                summary["reasoning_output_tokens"] += _to_int(
-                    last_token_count.get("reasoning_output_tokens", 0)
-                )
-                summary["total_tokens"] += _to_int(last_token_count.get("total_tokens", 0))
+                        usage = info.get("total_token_usage") if isinstance(info, dict) else None
+                        if not isinstance(usage, dict):
+                            continue
+                        # Include the last pre-window counter as a baseline. A reset starts a new series.
+                        for key in ("input_tokens", "cached_input_tokens", "output_tokens",
+                                    "reasoning_output_tokens", "total_tokens"):
+                            if key not in usage:
+                                continue
+                            current = max(0, _to_int(usage[key]))
+                            old = previous.get(key, 0)
+                            if inside:
+                                summary[key] += current - old if current >= old else current
+                            previous[key] = current
         except OSError:
             continue
 
@@ -287,7 +316,8 @@ def format_stats_report(
         f"  Tasks                : {ligong_summary.get('total_tasks', 0)} "
         f"(completed={ligong_summary.get('completed_tasks', 0)}, "
         f"failed={ligong_summary.get('failed_tasks', 0)}, "
-        f"timeout={ligong_summary.get('timeout_tasks', 0)})"
+        f"timeout={ligong_summary.get('timeout_tasks', 0)}, "
+        f"cancelled={ligong_summary.get('cancelled_tasks', 0)})"
     )
     lines.append(f"  Turns                : {ligong_summary.get('total_turns', 0)}")
     lines.append(
@@ -348,7 +378,7 @@ def format_stats_report(
         lines.append(f"  Sessions              : {codex_summary.get('sessions', 0)}")
         lines.append(f"  Tasks completed       : {codex_summary.get('tasks_completed', 0)}")
         lines.append("-" * 62)
-        lines.append("  Tokens (exact)")
+        lines.append("  Tokens (session counters)")
         lines.append(f"    Total               : {codex_summary.get('total_tokens', 0):,}")
         lines.append(f"    Input               : {codex_summary.get('input_tokens', 0):,}")
         lines.append(f"    Cached input        : {codex_summary.get('cached_input_tokens', 0):,}")
@@ -358,5 +388,5 @@ def format_stats_report(
         )
 
     lines.append("=" * 62)
-    lines.append("Note: enterprise qodercli zeroes exact billing tokens; Ligong figures are estimates, Codex tokens are exact.")
+    lines.append("Ligong token estimates and Codex session counters describe different workloads. Neither measures savings by itself.")
     return "\n".join(lines)

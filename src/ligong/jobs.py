@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import heapq
 import json
 import os
-import signal
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+from .processes import force_stop_worker
 
 DEFAULT_RUNS_DIR = Path.home() / ".cache" / "ligong" / "runs"
 
@@ -20,14 +23,28 @@ def get_runs_dir(runs_dir: Path | None = None) -> Path:
 
 
 def get_job_dir(task_id: str, runs_dir: Path | None = None) -> Path:
+    if not task_id or Path(task_id).name != task_id or task_id in (".", ".."):
+        raise ValueError("Expected a task ID, not a filesystem path")
     return get_runs_dir(runs_dir) / task_id
 
 
-def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+def atomic_write_json(path: Path, data: dict[str, Any], *, create_only: bool = False) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as fh:
+        tmp = Path(fh.name)
+        try:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            if not create_only:
+                tmp.replace(path)
+            else:
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    pass  # A fast worker has already published newer state.
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def init_progress_log(
@@ -39,7 +56,7 @@ def init_progress_log(
     exec_cwd: str,
     prompt: str,
 ) -> None:
-    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     header = (
         f"# Ligong Run `{task_id}`\n\n"
         f"- **Model**: `{model or 'default'}` (`{reasoning_effort or 'default'}`)\n"
@@ -59,7 +76,7 @@ def append_progress_entry(
     text: str | None = None,
     thinking: str | None = None,
 ) -> None:
-    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     ts = time.strftime("%H:%M:%S")
     lines = [f"### Turn {turn} ({ts}) — `{activity}`\n"]
     if thinking and thinking.strip():
@@ -82,7 +99,7 @@ def _compact_snippet(text: str | None, max_chars: int = 90) -> str:
 
 
 def append_job_event(events_path: Path, event: dict[str, Any]) -> None:
-    events_path.parent.mkdir(parents=True, exist_ok=True)
+    events_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = dict(event)
     payload.setdefault("ts", time.time())
     payload.setdefault("time", time.strftime("%H:%M:%S"))
@@ -121,19 +138,43 @@ def read_job_events(events_path: Path, offset: int = 0) -> tuple[list[dict[str, 
     return events, offset
 
 
+def task_icon(
+    *,
+    read_only: bool = False,
+    output_dir: str | None = None,
+    batch: bool = False,
+) -> str:
+    """Return a semantic icon matching the task mode (analysis/review/batch/coding)."""
+    if read_only and output_dir:
+        return "📊"
+    if read_only:
+        return "🔍"
+    if batch:
+        return "⚡"
+    return "🛠️"
+
+
 def format_event_line(event: dict[str, Any]) -> str:
     ts = str(event.get("time") or time.strftime("%H:%M:%S"))
     label = str(event.get("label") or event.get("task_id") or "ligong")
     kind = str(event.get("kind") or "info")
+    badge = str(
+        event.get("icon")
+        or task_icon(
+            read_only=bool(event.get("read_only")),
+            output_dir=event.get("output_dir"),
+            batch=bool(event.get("batch")),
+        )
+    )
     elapsed = event.get("elapsed_seconds")
-    elapsed_str = f" ({int(round(float(elapsed)))}s)" if isinstance(elapsed, (int, float)) else ""
+    elapsed_str = f" ({round(float(elapsed))}s)" if isinstance(elapsed, (int, float)) else ""
 
     if kind == "start":
         model = event.get("model") or "default"
         effort = event.get("reasoning_effort") or "default"
         pf = event.get("progress_file") or ""
         tail = f" | trace: {pf}" if pf else ""
-        return f"[{ts}] 🧱 {label} | start  | {model} ({effort}){tail}"
+        return f"[{ts}] {badge} {label} | start  | {model} ({effort}){tail}"
 
     if kind == "turn":
         turn = event.get("turn", "?")
@@ -155,7 +196,7 @@ def format_event_line(event: dict[str, Any]) -> str:
         if not parts:
             parts.append(str(event.get("activity") or "working"))
         body = " → ".join(parts)
-        return f"[{ts}] 🧱 {label} | turn {turn}{elapsed_str} | {body}"
+        return f"[{ts}] {badge} {label} | turn {turn}{elapsed_str} | {body}"
 
     if kind == "done":
         status = str(event.get("status") or "done")
@@ -163,10 +204,10 @@ def format_event_line(event: dict[str, Any]) -> str:
         turns = event.get("turns_completed", 0)
         pf = event.get("progress_file") or ""
         tail = f" | trace: {pf}" if pf else ""
-        return f"[{ts}] 🧱 {label} | done{elapsed_str} | {icon} {status} ({turns} turns){tail}"
+        return f"[{ts}] {badge} {label} | done{elapsed_str} | {icon} {status} ({turns} turns){tail}"
 
     msg = _compact_snippet(str(event.get("message") or event.get("activity") or ""), 100)
-    return f"[{ts}] 🧱 {label} | {kind}{elapsed_str} | {msg}"
+    return f"[{ts}] {badge} {label} | {kind}{elapsed_str} | {msg}"
 
 
 def append_progress_footer(
@@ -177,11 +218,13 @@ def append_progress_footer(
     turns_completed: int,
     error: str | None = None,
 ) -> None:
-    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     ts = time.strftime("%H:%M:%S")
     lines = [
-        f"---\n\n**Finished ({ts})**: status=`{status}`, "
-        f"turns=`{turns_completed}`, duration=`{duration_seconds}s`\n"
+        (
+            f"---\n\n**Finished ({ts})**: status=`{status}`, "
+            f"turns=`{turns_completed}`, duration=`{duration_seconds}s`\n"
+        )
     ]
     if error:
         lines.append(f"\n**Error**: {error}\n")
@@ -229,7 +272,10 @@ def read_progress_tail(progress_path: Path, max_chars: int = 2000) -> str:
     if not progress_path.exists():
         return ""
     try:
-        text = progress_path.read_text(encoding="utf-8", errors="replace")
+        with progress_path.open("rb") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - 4 * max_chars))
+            text = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
     if len(text) <= max_chars:
@@ -279,64 +325,73 @@ def inspect_job(task_id: str, runs_dir: Path | None = None) -> dict[str, Any]:
     return out
 
 
+def _recent_dirs(root: Path, limit: int) -> list[Path]:
+    def entries():
+        with os.scandir(root) as children:
+            for child in children:
+                if child.name.startswith(".") or not child.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    yield (child.stat(follow_symlinks=False).st_mtime_ns, Path(child.path))
+                except FileNotFoundError:
+                    continue
+
+    return [item[1] for item in heapq.nlargest(limit, entries())]
+
+
 def list_jobs(limit: int = 20, runs_dir: Path | None = None) -> list[dict[str, Any]]:
     root = get_runs_dir(runs_dir)
     if not root.is_dir():
         return []
-    entries: list[tuple[float, dict[str, Any]]] = []
-    for child in root.iterdir():
-        if not child.is_dir():
-            continue
+    rows = []
+    for child in _recent_dirs(root, limit):
         meta = read_job_meta(child.name, runs_dir)
-        result = read_job_result(child.name, runs_dir)
-        if not meta and not result:
+        if not meta or meta.get("status") == "running" and (child / "result.json").exists():
+            meta = read_job_result(child.name, runs_dir)
+        if not meta:
             continue
-        ts = 0.0
-        if meta and isinstance(meta.get("started_at"), (int, float)):
-            ts = float(meta["started_at"])
-        else:
-            try:
-                ts = child.stat().st_mtime
-            except OSError:
-                ts = 0.0
-        if result is not None:
-            summary = {
-                "task_id": result.get("task_id", child.name),
-                "status": result.get("status"),
-                "model": result.get("model"),
-                "turns_completed": result.get("turns_completed", 0),
-                "duration_seconds": result.get("duration_seconds", 0.0),
-                "last_activity": result.get("last_activity"),
-                "progress_file": result.get("progress_file") or str(child / "progress.md"),
-                "job_dir": str(child),
-            }
-        else:
-            assert meta is not None
-            pid = meta.get("worker_pid") or meta.get("pid")
-            alive = is_pid_alive(pid)
-            status = meta.get("status", "running")
-            if status == "running" and pid and not alive:
-                status = "crashed"
-            started_at = float(meta.get("started_at") or time.time())
-            summary = {
-                "task_id": meta.get("task_id", child.name),
+        status = meta.get("status", "running")
+        pid = meta.get("worker_pid") or meta.get("pid")
+        if status == "running" and pid and not is_pid_alive(pid):
+            status = "crashed"
+        duration = meta.get("duration_seconds")
+        if duration is None:
+            end = meta.get("finished_at") or time.time()
+            duration = round(max(0.0, end - (meta.get("started_at") or end)), 2)
+        rows.append(
+            {
+                "task_id": child.name,
                 "status": status,
                 "model": meta.get("model"),
                 "turns_completed": meta.get("turns_completed", 0),
-                "duration_seconds": round(max(0.0, time.time() - started_at), 2),
+                "duration_seconds": duration,
                 "last_activity": meta.get("last_activity"),
                 "progress_file": meta.get("progress_file") or str(child / "progress.md"),
                 "job_dir": str(child),
             }
-        entries.append((ts, summary))
-
-    entries.sort(key=lambda pair: pair[0], reverse=True)
-    return [item for _, item in entries[: max(1, limit)]]
+        )
+    return rows
 
 
-def stop_job(task_id: str, runs_dir: Path | None = None, grace_seconds: float = 5.0) -> dict[str, Any]:
+def active_jobs(runs_dir: Path | None = None) -> list[str]:
+    active = get_runs_dir(runs_dir) / ".active"
+    if not active.is_dir():
+        return []
+    ids = []
+    for marker in active.iterdir():
+        meta = read_job_meta(marker.name, runs_dir)
+        if meta and meta.get("status") == "running" and is_pid_alive(meta.get("pid")):
+            ids.append(marker.name)
+    return ids
+
+
+def stop_job(
+    task_id: str, runs_dir: Path | None = None, grace_seconds: float = 5.0, *, force: bool = False
+) -> dict[str, Any]:
+    """Cooperate first. Escalation requires explicit opt-in and a verified detached worker."""
+    job_dir = get_job_dir(task_id, runs_dir)
     meta = read_job_meta(task_id, runs_dir)
-    if meta is None:
+    if job_dir.is_symlink() or not meta or meta.get("task_id") != task_id:
         return {"ok": False, "error": f"Unknown job task_id: {task_id}"}
     result = read_job_result(task_id, runs_dir)
     if result is not None:
@@ -346,42 +401,83 @@ def stop_job(task_id: str, runs_dir: Path | None = None, grace_seconds: float = 
             "status": result.get("status"),
             "message": "Job has already finished.",
         }
-
     pid = meta.get("worker_pid") or meta.get("pid")
-    if not isinstance(pid, int) or pid <= 0 or not is_pid_alive(pid):
-        return {
-            "ok": True,
-            "task_id": task_id,
-            "status": "stopped",
-            "message": "Worker process is not running.",
-        }
-
-    def _send(sig: int) -> None:
-        try:
-            os.killpg(pid, sig)
-        except OSError:
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        _send(sig)
+    if force and (meta.get("detached") is not True or not meta.get("worker_pid")):
+        return {"ok": False, "error": "--force is only available for a detached start job"}
+    if pid and not is_pid_alive(pid):
+        return {"ok": True, "task_id": task_id, "status": "stopped"}
+    if "detached" not in meta:
+        return {"ok": False, "error": "Legacy job. Stop it from its original session."}
+    atomic_write_json(job_dir / "stop.request", {"task_id": task_id})
+    if meta.get("detached"):
         deadline = time.monotonic() + grace_seconds
         while time.monotonic() < deadline:
-            if not is_pid_alive(pid):
-                return {
-                    "ok": True,
-                    "task_id": task_id,
-                    "status": "stopped",
-                    "signal": sig.name,
-                }
-            time.sleep(0.1)
+            result = read_job_result(task_id, runs_dir)
+            if result is not None:
+                return {"ok": True, "task_id": task_id, "status": result.get("status")}
+            if pid and not is_pid_alive(pid):
+                return {"ok": True, "task_id": task_id, "status": "stopped"}
+            time.sleep(0.05)
+        if force:
+            try:
+                killed = force_stop_worker(pid, meta.get("worker_token"), job_dir)
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {"ok": False, "task_id": task_id, "error": str(exc)}
+            if killed:
+                latest = read_job_meta(task_id, runs_dir) or meta
+                latest.update(
+                    status="cancelled",
+                    finished_at=time.time(),
+                    termination_method="sigkill",
+                    error="Detached worker stopped by explicit --force",
+                    session_resumable=False,
+                )
+                atomic_write_json(job_dir / "meta.json", latest)
+                atomic_write_json(job_dir / "result.json", latest, create_only=True)
+                (job_dir.parent / ".active" / task_id).unlink(missing_ok=True)
+                return {"ok": True, "task_id": task_id, "status": "cancelled", "forced": True}
+            result = read_job_result(task_id, runs_dir)
+            if result:
+                return {"ok": True, "task_id": task_id, "status": result.get("status")}
+    return {"ok": True, "task_id": task_id, "status": "stopping"}
 
-    _send(signal.SIGKILL)
-    return {
-        "ok": True,
-        "task_id": task_id,
-        "status": "killed",
-        "signal": "SIGKILL",
+
+def prune_jobs(days: int, *, apply: bool = False, runs_dir: Path | None = None) -> dict[str, Any]:
+    """Expire only recognized files from completed runs, never source worktrees or the stats ledger."""
+    if days < 1:
+        raise ValueError("--days must be at least 1")
+    cutoff = time.time() - days * 86400
+    root = get_runs_dir(runs_dir)
+    known = {
+        "meta.json",
+        "result.json",
+        "request.json",
+        "events.jsonl",
+        "progress.md",
+        "worker.log",
+        "stop.request",
     }
+    selected = []
+    for job in root.glob("q-????????"):
+        if job.is_symlink() or not job.is_dir() or (root / ".active" / job.name).exists():
+            continue
+        meta = read_job_meta(job.name, root)
+        if not meta or meta.get("task_id") != job.name or meta.get("status") != "completed":
+            continue
+        finished = meta.get("finished_at")
+        if not isinstance(finished, (float, int)) or finished >= cutoff:
+            continue
+        if meta.get("worktree_path") and Path(meta["worktree_path"]).exists():
+            continue
+        files = list(job.iterdir())
+        if not (job / "result.json").is_file() or any(
+            f.name not in known or f.is_symlink() or not f.is_file() or f.stat().st_mtime >= cutoff
+            for f in files
+        ):
+            continue
+        selected.append(job.name)
+        if apply:
+            for path in files:
+                path.unlink()
+            job.rmdir()
+    return {"ok": True, "dry_run": not apply, "count": len(selected), "task_ids": sorted(selected)}
