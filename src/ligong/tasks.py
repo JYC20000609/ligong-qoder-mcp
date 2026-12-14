@@ -12,7 +12,7 @@ from typing import Any
 from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, DEFAULT_MAX_RUNTIME_SECONDS
 from .jobs import append_job_event, atomic_write_json, task_icon
 from .processes import process_token
-from .stats import estimate_tokens
+from .stats import compute_offload_summary, estimate_tokens
 
 
 @dataclass
@@ -68,6 +68,9 @@ class TaskRecord:
     _proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _bg_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _on_event: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False)
+    backend: str = "qoder"
+    permission_mode: str = "bypass_permissions"
+    _active_tool_ids: set[str] = field(default_factory=set, repr=False)
 
     def accumulated_partial_text(self, max_chars: int = 6000) -> str:
         if self.progress_notes:
@@ -88,10 +91,22 @@ class TaskRecord:
         args = [
             "ligong",
             "run",
-            "--cwd",
-            self.exec_cwd,
-            "--read-only" if self.read_only else "--no-worktree",
+            "--backend",
+            self.backend,
+            "--permission-mode",
+            self.permission_mode,
         ]
+        if self.model:
+            args.extend(["--model", self.model])
+        if self.reasoning_effort:
+            args.extend(["--reasoning-effort", self.reasoning_effort])
+        args.extend(
+            [
+                "--cwd",
+                self.exec_cwd,
+                "--read-only" if self.read_only else "--no-worktree",
+            ]
+        )
         if self.is_session_resumable() and not self.read_only:
             args.extend(["-r", str(self.session_id)])
             prompt = "Wrap up and output the final concise report now."
@@ -119,6 +134,8 @@ class TaskRecord:
         summary: dict[str, Any] = {
             "task_id": self.task_id,
             "status": self.status,
+            "backend": self.backend,
+            "permission_mode": self.permission_mode,
             "model": self.model,
             "reasoning_effort": self.reasoning_effort,
             "repo_dir": self.repo_dir,
@@ -147,6 +164,26 @@ class TaskRecord:
 
     def to_full_dict(self) -> dict[str, Any]:
         data = self.to_summary()
+        est_prompt = estimate_tokens(self.prompt)
+        est_output = estimate_tokens(_output_text(self))
+        usage: dict[str, Any] = {
+            "reported_input_tokens": self.reported_input_tokens,
+            "reported_output_tokens": self.reported_output_tokens,
+            "context_usage_ratio": self.context_usage_ratio,
+            "duration_api_ms": self.duration_api_ms,
+            "estimated_prompt_tokens": est_prompt,
+            "estimated_output_tokens": est_output,
+        }
+        offload = compute_offload_summary(
+            reported_input_tokens=self.reported_input_tokens,
+            reported_output_tokens=self.reported_output_tokens,
+            context_usage_ratio=self.context_usage_ratio,
+            estimated_prompt_tokens=est_prompt,
+            estimated_output_tokens=est_output,
+            diff_tokens=estimate_tokens(self.git_diff),
+        )
+        if offload:
+            usage.update(offload)
         data.update(
             {
                 "result": self.result,
@@ -156,14 +193,7 @@ class TaskRecord:
                 "git_diff": self.git_diff,
                 "idle_timeout_seconds": self.idle_timeout_seconds,
                 "max_runtime_seconds": self.max_runtime_seconds,
-                "usage": {
-                    "reported_input_tokens": self.reported_input_tokens,
-                    "reported_output_tokens": self.reported_output_tokens,
-                    "context_usage_ratio": self.context_usage_ratio,
-                    "duration_api_ms": self.duration_api_ms,
-                    "estimated_prompt_tokens": estimate_tokens(self.prompt),
-                    "estimated_output_tokens": estimate_tokens(_output_text(self)),
-                },
+                "usage": usage,
             }
         )
         if self.result_file:
@@ -232,6 +262,8 @@ def _write_task_meta(record: TaskRecord) -> None:
         "task_id": record.task_id,
         "label": record.label or record.task_id,
         "status": record.status,
+        "backend": record.backend,
+        "permission_mode": record.permission_mode,
         "model": record.model,
         "reasoning_effort": record.reasoning_effort,
         "repo_dir": record.repo_dir,

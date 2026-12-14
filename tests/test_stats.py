@@ -343,5 +343,50 @@ class TestCliStatsParser(unittest.TestCase):
         self.assertEqual(args2.stats_file, "/tmp/s.jsonl")
 
 
+class TestOffloadSummary(unittest.TestCase):
+    def test_context_ratio_and_reported_offload_hints(self) -> None:
+        from ligong.stats import compute_offload_summary, format_offload_summary
+        from ligong.tasks import TaskRecord
+
+        qoder_offload = compute_offload_summary(
+            context_usage_ratio=0.30,
+            estimated_prompt_tokens=600,
+            estimated_output_tokens=400,
+            diff_tokens=200,
+        )
+        self.assertEqual(qoder_offload["offload_source"], "context_ratio")
+        self.assertEqual(qoder_offload["worker_tokens_est"], 38400)
+        self.assertEqual(qoder_offload["estimated_saved_tokens"], 37200)
+        self.assertEqual(qoder_offload["estimated_saving_pct"], 97)
+        self.assertEqual(qoder_offload["offload_hint"], "省 ~37.2k tok (~97%)")
+
+        codex_offload = compute_offload_summary(
+            reported_input_tokens=40000,
+            reported_output_tokens=2000,
+            estimated_prompt_tokens=1000,
+            estimated_output_tokens=1000,
+            diff_tokens=2000,
+        )
+        self.assertEqual(codex_offload["offload_source"], "reported")
+        self.assertEqual(codex_offload["offload_hint"], "省 ~38.0k tok (~90%)")
+
+        # Tiny tasks and zero usage omit offload_hint cleanly
+        self.assertEqual(compute_offload_summary(), {})
+        self.assertEqual(format_offload_summary(300, 100), {})
+
+        # Low-compression tasks fall back to neutral "分担" label
+        low_comp = format_offload_summary(2000, 1950)
+        self.assertEqual(low_comp["offload_hint"], "分担 ~2.0k tok")
+
+        # TaskRecord.to_full_dict includes usage.offload_hint when context_usage_ratio > 0
+        rec = TaskRecord("q-off", "implement feature", "/r", "/r", context_usage_ratio=0.25)
+        full = rec.to_full_dict()
+        self.assertIn("offload_hint", full["usage"])
+        self.assertIn("省 ~", full["usage"]["offload_hint"])
+
+        rec_empty = TaskRecord("q-empty", "hi", "/r", "/r")
+        self.assertNotIn("offload_hint", rec_empty.to_full_dict()["usage"])
+
+
 if __name__ == "__main__":
     unittest.main()

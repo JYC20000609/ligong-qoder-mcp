@@ -83,17 +83,8 @@ def _summarize_assistant_event(obj: dict[str, Any]) -> tuple[str | None, str | N
     return activity, full_text
 
 
-def _ingest_stream_line(record: TaskRecord, line: str) -> None:
-    line = line.strip()
-    if not line:
-        return
-
-    try:
-        obj = json.loads(line)
-    except json.JSONDecodeError:
-        return
-
-    if not isinstance(obj, dict) or obj.get("type") not in {
+def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
+    if obj.get("type") not in {
         "assistant",
         "result",
         "user",
@@ -101,7 +92,7 @@ def _ingest_stream_line(record: TaskRecord, line: str) -> None:
         "stream_event",
         "tool_result",
     }:
-        return
+        return False
     record.last_event_at = time.monotonic()
     record.last_event_ts = time.time()
 
@@ -205,6 +196,25 @@ def _ingest_stream_line(record: TaskRecord, line: str) -> None:
                 if isinstance(val, (int, float)):
                     setattr(record, attr, int(val))
         _write_task_meta(record)
+    return True
+
+
+def _ingest_stream_line(record: TaskRecord, line: str) -> None:
+    line = line.strip()
+    if not line:
+        return
+
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return
+
+    if not isinstance(obj, dict):
+        return
+
+    from .backends import get_backend
+
+    get_backend(record.backend).ingest_event(record, obj)
 
 
 def _parse_qoder_output(raw_stdout: str) -> tuple[Any, str | None]:

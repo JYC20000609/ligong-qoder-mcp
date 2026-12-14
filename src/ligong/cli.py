@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -12,6 +13,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .backends import (
+    DEFAULT_BACKEND_FALLBACK,
+    SUPPORTED_BACKENDS,
+    get_backend,
+    resolve_backend_name,
+)
+from .backends.codex import resolve_codex_bin
 from .config import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
@@ -19,9 +27,8 @@ from .config import (
     DEFAULT_REASONING_EFFORT_FALLBACK,
     _resolve_idle_timeout,
     _resolve_max_runtime,
-    _resolve_model,
     _resolve_qoder_bin,
-    _resolve_reasoning_effort,
+    check_recursion_guard,
     trace_enabled,
 )
 from .git_ops import merge_worktree_branch, remove_worktree, run_simple_cmd
@@ -49,6 +56,7 @@ from .server import (
 )
 from .setup import setup_brain
 from .stats import (
+    format_offload_summary,
     format_stats_report,
     load_stats,
     summarize_brain_transcripts,
@@ -56,9 +64,56 @@ from .stats import (
     summarize_ligong_stats,
 )
 
+_EMPTY_STR_DROP_KEYS = frozenset({"stderr", "git_status", "git_diff_stat", "git_diff"})
+_ZERO_NOISE_DROP_KEYS = frozenset({"idle_seconds", "preexisting_files_excluded"})
+_USAGE_ZERO_DROP_KEYS = frozenset(
+    {"reported_input_tokens", "reported_output_tokens", "context_usage_ratio", "duration_api_ms"}
+)
+
 
 def _print_json(data: Any) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _compact_task_payload(data: dict[str, Any]) -> dict[str, Any]:
+    """Drop null/empty noise fields from CLI stdout payloads without touching disk result.json."""
+    out: dict[str, Any] = {}
+    for key, val in data.items():
+        if val is None:
+            continue
+        if key in _EMPTY_STR_DROP_KEYS and val == "":
+            continue
+        if key in _ZERO_NOISE_DROP_KEYS and not isinstance(val, bool) and val == 0:
+            continue
+        if key == "read_only" and val is False:
+            continue
+        if key == "usage" and isinstance(val, dict):
+            usage = {
+                uk: uv
+                for uk, uv in val.items()
+                if uv is not None
+                and not (uk in _USAGE_ZERO_DROP_KEYS and not isinstance(uv, bool) and uv == 0)
+            }
+            if usage:
+                out[key] = usage
+            continue
+        out[key] = val
+    return out
+
+
+def _print_task_json(data: dict[str, Any], *, full_json: bool = False) -> None:
+    if full_json:
+        _print_json(data)
+        return
+    if "results" in data and isinstance(data["results"], list):
+        compact = dict(data)
+        compact["results"] = [
+            _compact_task_payload(item) if isinstance(item, dict) else item
+            for item in data["results"]
+        ]
+        print(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
+        return
+    print(json.dumps(_compact_task_payload(data), ensure_ascii=False, separators=(",", ":")))
 
 
 def _is_quiet(args: argparse.Namespace) -> bool:
@@ -88,6 +143,12 @@ def _read_prompt_from_args(args: argparse.Namespace) -> tuple[str | None, str | 
 
 
 async def _cmd_run(args: argparse.Namespace) -> int:
+    try:
+        check_recursion_guard()
+    except RuntimeError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 2
+
     prompt, err = _read_prompt_from_args(args)
     if err or prompt is None:
         _print_json({"ok": False, "error": err or "Prompt is empty."})
@@ -101,6 +162,9 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         output_dir=args.output_dir,
         worktree_name=args.worktree_name,
         model=args.model,
+        reasoning_effort=args.reasoning_effort,
+        permission_mode=args.permission_mode,
+        backend=args.backend,
     )
     await _execute_task(
         record,
@@ -115,11 +179,17 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         label=args.worktree_name or record.task_id,
         on_event=None if _is_quiet(args) else _stderr_event_printer,
     )
-    _print_json(record.to_full_dict())
+    _print_task_json(record.to_full_dict(), full_json=bool(getattr(args, "full_json", False)))
     return 0 if record.status == "completed" else 1
 
 
 async def _cmd_start(args: argparse.Namespace) -> int:
+    try:
+        check_recursion_guard()
+    except RuntimeError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 2
+
     prompt, err = _read_prompt_from_args(args)
     if err or prompt is None:
         _print_json({"ok": False, "error": err or "Prompt is empty."})
@@ -134,13 +204,16 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     job_dir = get_job_dir(task_id).resolve()
     job_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
 
-    effective_model = _resolve_model(args.model)
-    effective_effort = _resolve_reasoning_effort(args.reasoning_effort)
+    backend_name = resolve_backend_name(args.backend)
+    backend_impl = get_backend(backend_name)
+    effective_model = backend_impl.resolve_model(args.model)
+    effective_effort = backend_impl.resolve_reasoning_effort(args.reasoning_effort)
     effective_idle = _resolve_idle_timeout(args.idle_timeout)
     effective_max = _resolve_max_runtime(args.timeout)
 
     request_payload = {
         "task_id": task_id,
+        "backend": backend_name,
         "prompt": prompt,
         "cwd": str(cwd_path),
         "use_worktree": not args.no_worktree,
@@ -163,9 +236,11 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     meta_payload = {
         "detached": True,
         "task_id": task_id,
+        "backend": backend_name,
         "status": "running",
         "model": effective_model,
         "reasoning_effort": effective_effort,
+        "permission_mode": args.permission_mode,
         "repo_dir": str(cwd_path),
         "exec_cwd": str(cwd_path),
         "started_at": now,
@@ -198,6 +273,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         {
             "ok": True,
             "task_id": task_id,
+            "backend": backend_name,
             "status": "running",
             "worker_pid": proc.pid,
             "model": effective_model,
@@ -228,6 +304,9 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
             use_worktree=bool(req.get("use_worktree", True)),
             worktree_name=req.get("worktree_name"),
             model=req.get("model"),
+            reasoning_effort=req.get("reasoning_effort"),
+            permission_mode=str(req.get("permission_mode", "bypass_permissions")),
+            backend=req.get("backend"),
             task_id=task_id,
             read_only=bool(req.get("read_only")),
             output_dir=req.get("output_dir"),
@@ -316,7 +395,7 @@ async def _cmd_wait(args: argparse.Namespace) -> int:
         result = read_job_result(task_id)
         if result is not None:
             _drain_events()
-            _print_json(result)
+            _print_task_json(result, full_json=bool(getattr(args, "full_json", False)))
             return 0 if result.get("status") == "completed" else 1
 
         meta = read_job_meta(task_id)
@@ -330,15 +409,15 @@ async def _cmd_wait(args: argparse.Namespace) -> int:
             # Re-check result.json once in case worker finished just before exiting
             result = read_job_result(task_id)
             if result is not None:
-                _print_json(result)
+                _print_task_json(result, full_json=bool(getattr(args, "full_json", False)))
                 return 0 if result.get("status") == "completed" else 1
             info = inspect_job(task_id)
-            _print_json(info)
+            _print_task_json(info, full_json=bool(getattr(args, "full_json", False)))
             return 1
 
         if wait_seconds > 0 and (time.monotonic() - start) >= wait_seconds:
             info = inspect_job(task_id)
-            _print_json(info)
+            _print_task_json(info, full_json=bool(getattr(args, "full_json", False)))
             return 0
 
         await asyncio.sleep(poll_interval)
@@ -464,12 +543,20 @@ async def _run_one_batch_item(
         cwd = str(item.get("cwd") or default_cwd)
         use_wt = bool(item.get("use_worktree", not args.no_worktree))
         wt_name = item.get("worktree_name") or (name if use_wt else None)
-        model = item.get("model", args.model)
-        effort = item.get("reasoning_effort", args.reasoning_effort)
+        model = item.get("model") if item.get("model") is not None else args.model
+        effort = (
+            item.get("reasoning_effort")
+            if item.get("reasoning_effort") is not None
+            else args.reasoning_effort
+        )
         timeout = int(item.get("timeout", item.get("max_runtime", args.timeout)))
         idle_timeout = int(item.get("idle_timeout", args.idle_timeout))
         max_diff = int(item.get("max_diff_chars", args.max_diff_chars))
 
+        raw_perm = item.get("permission_mode")
+        perm_mode = args.permission_mode if raw_perm is None else raw_perm
+        raw_backend = item.get("backend")
+        item_backend = args.backend if raw_backend is None else raw_backend
         record = await _prepare_task_record(
             prompt,
             cwd,
@@ -478,12 +565,15 @@ async def _run_one_batch_item(
             output_dir=item.get("output_dir"),
             worktree_name=wt_name,
             model=model,
+            reasoning_effort=effort,
+            permission_mode=perm_mode,
+            backend=item_backend,
         )
         record.is_batch = True
         await _execute_task(
             record,
             reasoning_effort=effort,
-            permission_mode=str(item.get("permission_mode", args.permission_mode)),
+            permission_mode=perm_mode,
             resume_session_id=item.get("resume"),
             append_system_prompt=item.get("append_system_prompt", args.append_system_prompt),
             timeout_seconds=timeout,
@@ -499,6 +589,12 @@ async def _run_one_batch_item(
 
 
 async def _cmd_batch(args: argparse.Namespace) -> int:
+    try:
+        check_recursion_guard()
+    except RuntimeError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 2
+
     raw = Path(args.tasks_file).read_text(encoding="utf-8")
     spec = json.loads(raw)
     items = spec.get("tasks") if isinstance(spec, dict) else spec
@@ -530,16 +626,84 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
                 all_ok = False
             formatted.append(res)
 
-    _print_json(
-        {
-            "ok": all_ok,
-            "total": len(formatted),
-            "completed": sum(1 for r in formatted if r.get("status") == "completed"),
-            "duration_seconds": round(time.time() - started, 2),
-            "results": formatted,
-        }
+    total_worker_est = 0
+    total_boundary_est = 0
+    for item_res in formatted:
+        usage = item_res.get("usage") if isinstance(item_res, dict) else None
+        if isinstance(usage, dict) and isinstance(usage.get("worker_tokens_est"), int):
+            total_worker_est += int(usage["worker_tokens_est"])
+            total_boundary_est += int(usage.get("boundary_tokens_est") or 0)
+    batch_payload: dict[str, Any] = {
+        "ok": all_ok,
+        "total": len(formatted),
+        "completed": sum(1 for r in formatted if r.get("status") == "completed"),
+        "duration_seconds": round(time.time() - started, 2),
+        "results": formatted,
+    }
+    batch_offload = format_offload_summary(
+        total_worker_est, total_boundary_est, source="batch_aggregate"
+    )
+    if batch_offload:
+        batch_payload["offload_hint"] = batch_offload["offload_hint"]
+        batch_payload["offload"] = batch_offload
+
+    _print_task_json(
+        batch_payload,
+        full_json=bool(getattr(args, "full_json", False)),
     )
     return 0 if all_ok else 1
+
+
+def _resolve_worktree_target(
+    args: argparse.Namespace, *, require_branch: bool
+) -> tuple[str | None, str | None, str | None, str | None, str | None, int]:
+    """Resolve (repo, worktree, branch, task_id, error, exit_code) from task_id or explicit flags."""
+    task_id = getattr(args, "task_id", None)
+    has_explicit = any(getattr(args, attr, None) for attr in ("repo", "worktree", "branch"))
+
+    if task_id and has_explicit:
+        return (
+            None,
+            None,
+            None,
+            None,
+            "Pass either <task_id> or explicit --repo/--worktree/--branch flags, not both.",
+            2,
+        )
+
+    if task_id:
+        try:
+            job_dir = get_job_dir(task_id)
+            meta = read_job_meta(task_id)
+        except ValueError as exc:
+            return None, None, None, None, str(exc), 2
+        if job_dir.is_symlink() or not meta or meta.get("task_id") != task_id:
+            return None, None, None, None, f"Unknown job task_id: {task_id}", 1
+        repo = meta.get("repo_dir")
+        worktree = meta.get("worktree_path")
+        branch = meta.get("branch")
+        if not repo or not worktree or (require_branch and not branch):
+            return (
+                None,
+                None,
+                None,
+                None,
+                f"Task {task_id} has no worktree/branch recorded.",
+                1,
+            )
+        return str(repo), str(worktree), str(branch) if branch else None, task_id, None, 0
+
+    if not args.repo or not args.worktree or (require_branch and not args.branch):
+        needed = "--repo, --worktree, and --branch" if require_branch else "--repo and --worktree"
+        return (
+            None,
+            None,
+            None,
+            None,
+            f"Pass <task_id> or explicit {needed}.",
+            2,
+        )
+    return args.repo, args.worktree, args.branch, None, None, 0
 
 
 async def _cmd_review(args: argparse.Namespace) -> int:
@@ -549,24 +713,38 @@ async def _cmd_review(args: argparse.Namespace) -> int:
 
 
 async def _cmd_merge(args: argparse.Namespace) -> int:
+    repo, worktree, branch, task_id, err, code = _resolve_worktree_target(
+        args, require_branch=True
+    )
+    if err or repo is None or worktree is None or branch is None:
+        _print_json({"ok": False, "conflict": False, "error": err or "Invalid merge target"})
+        return code
     res = await merge_worktree_branch(
-        args.repo,
-        args.worktree,
-        args.branch,
+        repo,
+        worktree,
+        branch,
         commit_message=args.message,
         cleanup=not args.no_cleanup,
+        task_id=task_id,
     )
     _print_json(res)
     return 0 if res.get("ok") else 1
 
 
 async def _cmd_clean(args: argparse.Namespace) -> int:
+    repo, worktree, branch, task_id, err, code = _resolve_worktree_target(
+        args, require_branch=False
+    )
+    if err or repo is None or worktree is None:
+        _print_json({"ok": False, "error": err or "Invalid clean target"})
+        return code
     res = await remove_worktree(
-        args.repo,
-        args.worktree,
-        branch=args.branch,
-        delete_branch=bool(args.branch),
+        repo,
+        worktree,
+        branch=branch,
+        delete_branch=bool(branch),
         force=args.force,
+        task_id=task_id,
     )
     _print_json(res)
     return 0 if res.get("ok") else 1
@@ -578,22 +756,106 @@ async def _cmd_models(_args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+async def _probe_cmd(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+    try:
+        return await run_simple_cmd(cmd, timeout=timeout)
+    except OSError as exc:
+        return -1, "", str(exc)
+
+
 async def _cmd_doctor(_args: argparse.Namespace) -> int:
     qbin = _resolve_qoder_bin()
-    rc, ver_out, ver_err = await run_simple_cmd([qbin, "--version"], timeout=10.0)
+    q_rc, q_out, q_err = await _probe_cmd([qbin, "--version"], timeout=10.0)
+
+    cbin = resolve_codex_bin()
+    c_rc, c_out, c_err = await _probe_cmd([cbin, "--version"], timeout=10.0)
+
+    git_bin = shutil.which("git")
+    if git_bin:
+        g_rc, g_out, g_err = await _probe_cmd([git_bin, "--version"], timeout=10.0)
+    else:
+        g_rc, g_out, g_err = -1, "", "git not found on PATH"
+
+    bwrap_bin = shutil.which("bwrap")
+    read_only_ready = False
+    read_only_error: str | None = None
+    if not bwrap_bin:
+        read_only_error = "bubblewrap (bwrap) not found on PATH"
+    else:
+        true_bin = shutil.which("true") or "/bin/true"
+        b_rc, _, b_err = await _probe_cmd(
+            [
+                bwrap_bin,
+                "--die-with-parent",
+                "--unshare-pid",
+                "--new-session",
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/dev/shm",
+                "--tmpfs",
+                "/tmp",
+                "--",
+                true_bin,
+            ],
+            timeout=5.0,
+        )
+        read_only_ready = b_rc == 0
+        if not read_only_ready:
+            read_only_error = b_err.strip() or f"bwrap probe exited with code {b_rc}"
+
+    default_backend = resolve_backend_name(None)
+    qoder_impl = get_backend("qoder")
+    codex_impl = get_backend("codex")
+    default_backend_impl = get_backend(default_backend)
+    primary_ok = q_rc == 0 if default_backend == "qoder" else c_rc == 0
+    primary_err = q_err.strip() if default_backend == "qoder" and q_rc != 0 else (
+        c_err.strip() if default_backend == "codex" and c_rc != 0 else ""
+    )
+    errors = [e for e in (primary_err, g_err.strip() if g_rc != 0 else "") if e]
+    ok = primary_ok and g_rc == 0
     _print_json(
         {
-            "ok": rc == 0,
+            "ok": ok,
+            "default_backend": default_backend,
+            "backends": {
+                "qoder": {
+                    "ok": q_rc == 0,
+                    "bin": qbin,
+                    "version": q_out.strip() or None,
+                    "default_model": qoder_impl.resolve_model(None),
+                    "default_reasoning_effort": qoder_impl.resolve_reasoning_effort(None),
+                    "error": q_err.strip() if q_rc != 0 else None,
+                },
+                "codex": {
+                    "ok": c_rc == 0,
+                    "bin": cbin,
+                    "version": c_out.strip() or None,
+                    "default_model": codex_impl.resolve_model(None),
+                    "default_reasoning_effort": codex_impl.resolve_reasoning_effort(None),
+                    "error": c_err.strip() if c_rc != 0 else None,
+                },
+            },
             "qodercli_bin": qbin,
-            "qodercli_version": ver_out.strip() or None,
-            "default_model": _resolve_model(None),
-            "default_reasoning_effort": _resolve_reasoning_effort(None),
+            "qodercli_version": q_out.strip() or None,
+            "git_bin": git_bin,
+            "git_version": g_out.strip() or None,
+            "bwrap_bin": bwrap_bin,
+            "read_only_ready": read_only_ready,
+            "read_only_error": read_only_error,
+            "default_model": default_backend_impl.resolve_model(None),
+            "default_reasoning_effort": default_backend_impl.resolve_reasoning_effort(None),
             "default_idle_timeout_seconds": _resolve_idle_timeout(None),
             "default_max_runtime_seconds": _resolve_max_runtime(None),
-            "error": ver_err.strip() if rc != 0 else None,
+            "error": "; ".join(errors) or None,
         }
     )
-    return 0 if rc == 0 else 1
+    return 0 if ok else 1
 
 
 async def _cmd_stats(args: argparse.Namespace) -> int:
@@ -647,7 +909,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_common_exec_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--cwd", required=True, help="Target repository or working directory.")
-        p.add_argument("-m", "--model", default=None, help=f"Qoder model override (default: {DEFAULT_MODEL_FALLBACK}).")
+        p.add_argument(
+            "-b",
+            "--backend",
+            choices=list(SUPPORTED_BACKENDS),
+            default=None,
+            help=f"Worker CLI backend (default: LIGONG_DEFAULT_BACKEND or {DEFAULT_BACKEND_FALLBACK}).",
+        )
+        p.add_argument("-m", "--model", default=None, help=f"Worker model override (qoder default: {DEFAULT_MODEL_FALLBACK}).")
         p.add_argument("--no-worktree", action="store_true", help="Allow direct writes to --cwd without isolation.")
         p.add_argument("--read-only", action="store_true", help="Expose host files read-only via Linux bubblewrap. No worktree.")
         p.add_argument("--reasoning-effort", default=None, help=f"Reasoning effort (default: {DEFAULT_REASONING_EFFORT_FALLBACK}).")
@@ -676,6 +945,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p.add_argument("--max-diff-chars", type=int, default=25000, help="Max git diff chars in output (default: 25000).")
         p.add_argument("-q", "--quiet", action="store_true", help="Suppress live 1-line progress heartbeats on stderr.")
+        p.add_argument(
+            "--full-json",
+            action="store_true",
+            help="Emit full indented JSON including null/empty fields (disk result.json is always full).",
+        )
 
     def add_single_task_flags(p: argparse.ArgumentParser) -> None:
         add_common_exec_flags(p)
@@ -709,6 +983,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional wait window in seconds (0 = wait until finished; never kills the job).",
     )
     p_wait.add_argument("-q", "--quiet", action="store_true", help="Suppress live progress lines on stderr while waiting.")
+    p_wait.add_argument("--full-json", action="store_true", help="Emit full indented JSON including null/empty fields.")
     p_wait.add_argument("--poll-interval", type=float, default=0.5, help=argparse.SUPPRESS)
 
     p_watch = sub.add_parser(
@@ -748,17 +1023,19 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("task_id", help="Finished task that owns the worktree.")
 
     p_merge = sub.add_parser("merge", help="Commit worktree changes, merge branch into main repo, and clean up.")
-    p_merge.add_argument("--repo", required=True, help="Path to main git repository.")
-    p_merge.add_argument("--worktree", required=True, help="Path to the task worktree.")
-    p_merge.add_argument("--branch", required=True, help="Branch name created for the task.")
+    p_merge.add_argument("task_id", nargs="?", default=None, help="Task ID (e.g. q-1a2b3c4d) to resolve repo/worktree/branch automatically.")
+    p_merge.add_argument("--repo", default=None, help="Path to main git repository (legacy explicit mode).")
+    p_merge.add_argument("--worktree", default=None, help="Path to the task worktree (legacy explicit mode).")
+    p_merge.add_argument("--branch", default=None, help="Branch name created for the task (legacy explicit mode).")
     p_merge.add_argument("-m", "--message", default=None, help="Commit / merge message.")
     p_merge.add_argument("--no-cleanup", action="store_true", help="Keep worktree and branch after merge.")
 
     # ligong clean
     p_clean = sub.add_parser("clean", help="Remove a task worktree (and optionally delete its branch).")
-    p_clean.add_argument("--repo", required=True, help="Path to main git repository.")
-    p_clean.add_argument("--worktree", required=True, help="Path to the task worktree.")
-    p_clean.add_argument("--branch", default=None, help="Optional branch name to delete.")
+    p_clean.add_argument("task_id", nargs="?", default=None, help="Task ID (e.g. q-1a2b3c4d) to resolve repo/worktree/branch automatically.")
+    p_clean.add_argument("--repo", default=None, help="Path to main git repository (legacy explicit mode).")
+    p_clean.add_argument("--worktree", default=None, help="Path to the task worktree (legacy explicit mode).")
+    p_clean.add_argument("--branch", default=None, help="Optional branch name to delete (legacy explicit mode).")
     p_clean.add_argument("--force", action="store_true", help="Force removal even with uncommitted changes.")
 
     # ligong models / doctor

@@ -43,14 +43,14 @@ ANTIGRAVITY_GEMINI_RULE = """\
   3. **Parallelize upfront**: for >6 files, multi-part analysis, or large PR reviews, split into 2–4 focused subtasks via ONE background `run_command` (`WaitMsBeforeAsync=500`):
      `ligong batch --cwd <dir> --tasks-file <file>`
   4. **Single focused task**: run in background via `run_command` (`WaitMsBeforeAsync=500`):
-     `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews and `--no-worktree` for explicit direct writes; for extra-long jobs that must survive shell disconnects, use `ligong start` + `ligong wait <task_id>`).
+     `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews, `--no-worktree` for explicit direct writes, and optional `--backend codex` when you want a cross-model review or harder debugging; for extra-long jobs that must survive shell disconnects, use `ligong start` + `ligong wait <task_id>`).
   5. **ZERO polling & ZERO timers**: NEVER use `schedule` timers or polling loops — let OS background-task completion wake you ONCE.
   6. **NEVER debug `ligong`/`qodercli`**: no `PONG` pings or log digging. On stall/timeout, read `progress_file` / `partial_text` and run `resume_hint` once to wrap up (it automatically avoids broken `-r` on mid-tool interrupts); if `turns_completed == 0`, handle directly.
-  7. **Land cleanly**: review `git_diff` / output, then `ligong merge` (or `ligong clean --force`).
-  8. **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, end your final reply with a horizontal divider (`---`) followed by a single compact badge line using the task-type icon (`🛠️` 编码 / coding, `🔍` 审查 / review, `📊` 分析 / report, `⚡` 并发 / batch) plus a clickable link to `progress_file`, e.g.:
+  7. **Land cleanly**: review `git_diff` / output, then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+  8. **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your final reply with a horizontal divider (`---`) followed by a compact badge line using the task-type icon (`🛠️` 编码 / coding, `🔍` 审查 / review, `📊` 分析 / report, `⚡` 并发 / batch), the verbatim `offload_hint` from Ligong's JSON output (`usage.offload_hint` or batch top-level `offload_hint`; omit token segment if absent, never fabricate numbers), a concrete summary of what Ligong produced (naming key modules/files/artifacts and Brain review status, ~20–50 chars, not overly terse), and clickable link(s) to `progress_file`, e.g.:
      `---`
-     `` **`🛠️ LIGONG · 编码`** `Qwen4-Max · <turns>轮/<time>` — <brief scope>, reviewed by Brain · [trace](file://<progress_file>) ``
-     Keep it to 1 line so it stands out visually without dominating the reply, and omit it completely when `ligong` was not used.
+     `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 省 ~38.1k tok (~85%)` — 编写单元测试、实现观察器脚本、核对台架日志证据并起草验证报告，大脑已逐项复核 · [trace](file://<progress_file>) ``
+     Omit this footer completely when `ligong` was not used.
 """
 
 ANTIGRAVITY_SKILL = """\
@@ -72,14 +72,14 @@ Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` +
 1. Single focused task — run in background via `run_command` with `WaitMsBeforeAsync=500`:
    `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` for reviews, `--no-worktree` for direct writes; use `ligong start` + `ligong wait <task_id>` for extra-long detached jobs)
 2. Multi-part / >6 files / large PR — write a tasks JSON, then run ONE `ligong batch --cwd <dir> --tasks-file <file>`.
-3. Review the returned `git_diff` / output (or `progress_file` on interruption), then `ligong merge` (or `ligong clean --force`).
+3. Review the returned `git_diff` / output (or `progress_file` on interruption), then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
 
 ## Rules
 - Handle directly: Q&A, quick lookups, architecture planning, tricky debugging, small edits (1–2 files / ≤30 lines).
 - NEVER pass a short `--timeout` — Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling) so active heavy tasks finish cleanly.
 - NEVER use `schedule` timers or poll — wait for the OS process-exit wakeup.
 - NEVER debug `ligong` / `qodercli`.
-- ONLY when `ligong` was used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + brief scope + `[trace](file://<progress_file>)`); omit completely when unused.
+- ONLY when `ligong` was used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
 
 CODEX_AGENTS_RULE = """\
@@ -89,7 +89,7 @@ CODEX_AGENTS_RULE = """\
 - **Auto-delegate to `ligong` CLI (`Qwen4-Max` + `max` reasoning)**:
   - **Engineering work**: new features, multi-file refactoring, tests, batch edits, and PR reviews.
   - **Mechanical / low-complexity / non-code heavy work**: log/data analysis, report drafting/merging/formatting, doc updates, bulk file cleanup/migration, and repetitive scripts (pass `--no-worktree` for non-git/data/report directories).
-- **Prefer `ligong` over Codex built-in subagents**: whenever you want to delegate or parallelize heavy/mechanical work, **use `ligong run` / `ligong batch` INSTEAD of spawning Codex subagents**, so execution uses Qoder quota rather than burning Codex quota.
+- **Prefer `ligong` over Codex built-in subagents**: whenever you want to delegate or parallelize heavy/mechanical work, **use `ligong run` / `ligong batch` INSTEAD of spawning Codex subagents**, so execution uses Qoder quota rather than burning Codex quota. Always use the default `qoder` backend from Codex—do NOT pass `--backend codex` unless the user explicitly asks (avoids burning the same quota and nesting).
 - **Keep Ligong fast & never cut off active work**:
   - Always include **exact target files + 1–2 reference/template files** in the spec so Ligong stays focused instead of wandering.
   - **NEVER pass a short `--timeout`** (e.g. 180s / 600s)! Ligong uses an **activity-based idle watchdog** (`--idle-timeout 300`) with a 1-hour ceiling (`--max-runtime 3600`), so active heavy tasks run to completion without premature kill.
@@ -99,10 +99,10 @@ CODEX_AGENTS_RULE = """\
 - **Single focused task**: `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews and `--no-worktree` for explicit direct writes).
 - **MCP fallback**: if the shell sandbox blocks network/worktree access and `ligong` MCP tools are available, fall back to `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
 - **Never waste turns debugging** `ligong` / `qodercli` (`PONG` probes or logs); on stall/timeout inspect `progress_file` / `partial_text` and run `resume_hint` once (it automatically avoids broken `-r` on mid-tool interrupts), or handle directly if `turns_completed == 0`.
-- **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, end your final reply with a horizontal divider (`---`) followed by a single compact badge line using the task-type icon (`🛠️` 编码 / coding, `🔍` 审查 / review, `📊` 分析 / report, `⚡` 并发 / batch) plus a clickable link to `progress_file`, e.g.:
+- **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your final reply with a horizontal divider (`---`) followed by a compact badge line using the task-type icon (`🛠️` 编码 / coding, `🔍` 审查 / review, `📊` 分析 / report, `⚡` 并发 / batch), the verbatim `offload_hint` from Ligong's JSON output (`usage.offload_hint` or batch top-level `offload_hint`; omit token segment if absent, never fabricate numbers), a concrete summary of what Ligong produced (naming key modules/files/artifacts and Brain review status, ~20–50 chars, not overly terse), and clickable link(s) to `progress_file`, e.g.:
   `---`
-  `` **`🛠️ LIGONG · 编码`** `Qwen4-Max · <turns>轮/<time>` — <brief scope>, reviewed by Brain · [trace](file://<progress_file>) ``
-  Keep it to 1 line so it stands out visually without dominating the reply, and omit it completely when `ligong` was not used.
+  `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 省 ~38.1k tok (~85%)` — 编写单元测试、实现观察器脚本、核对台架日志证据并起草验证报告，大脑已逐项复核 · [trace](file://<progress_file>) ``
+  Omit this footer completely when `ligong` was not used.
 """
 
 CODEX_SKILL = """\
@@ -127,7 +127,7 @@ Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` +
    `ligong start --cwd <dir> ... "<spec>"` then `ligong wait <task_id>` (or `ligong status <task_id>`)
 3. Multi-part / >6 files / large PR — write a tasks JSON, then run ONE:
    `ligong batch --cwd <dir> --tasks-file <file>`
-4. Review the returned `git_diff` / output (or `progress_file`), then `ligong merge` (or `ligong clean --force`).
+4. Review the returned `git_diff` / output (or `progress_file`), then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
 
 ## MCP fallback
 If the shell sandbox blocks network/worktree access and `ligong` MCP tools are available, use `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
@@ -136,7 +136,7 @@ If the shell sandbox blocks network/worktree access and `ligong` MCP tools are a
 - Handle directly: Q&A, quick lookups, planning, tricky debugging, small edits (1–2 files / ≤30 lines).
 - NEVER pass a short `--timeout` — Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling) so active heavy tasks are not killed mid-work.
 - NEVER debug `ligong` / `qodercli` (`PONG` probes or logs); on stall/timeout inspect `progress_file` and run `resume_hint` once, or handle directly if `turns_completed == 0`.
-- ONLY when `ligong` was used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + brief scope + `[trace](file://<progress_file>)`); omit completely when unused.
+- ONLY when `ligong` was used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
 
 CLAUDE_RULE = """\
@@ -144,13 +144,13 @@ CLAUDE_RULE = """\
 
 - **Handle directly**: pure Q&A, quick lookups, architecture planning, tricky root-cause debugging, and small edits (1–2 files or ≤30 lines).
 - **Delegate to `ligong` CLI (`Qwen4-Max` + `max` reasoning)**: new features, multi-file refactoring, tests, batch edits, PR reviews, AND mechanical/non-code heavy work (log/data analysis, report merging, doc updates, bulk file ops, scripts — use `--no-worktree` for non-git directories).
-- **Prefer `ligong` over built-in subagents** when parallelizing or offloading heavy/mechanical tasks to save Claude quota.
+- **Prefer `ligong` over built-in subagents** when parallelizing or offloading heavy/mechanical tasks to save Claude quota (default backend is `qoder`; pass `--backend codex` when you want a cross-model review or second opinion).
 - **NEVER pass a short `--timeout`**: Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling); for extra-long detached jobs use `ligong start` + `ligong wait <task_id>`.
 - **Parallelize** >6 files or large PRs upfront via ONE `ligong batch --cwd <dir> --tasks-file <file>`.
 - **Single focused task**: `ligong run --cwd <dir> --worktree-name <slug> "<spec>"`.
 - **MCP fallback**: if the shell sandbox blocks worktree/network access and `ligong` MCP tools are available, use `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
-- Review the returned `git_diff` / output (or `progress_file`), then `ligong merge` (or `ligong clean --force`).
-- **Brief attribution (1 line max)**: ONLY when `ligong` was actually used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + brief scope + `[trace](file://<progress_file>)`); omit completely when unused.
+- Review the returned `git_diff` / output (or `progress_file`), then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+- **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
 
 

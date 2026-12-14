@@ -6,7 +6,8 @@ import signal
 import time
 from pathlib import Path
 
-from .config import _build_qoder_command, read_only_command
+from .backends import get_backend
+from .config import read_only_command
 from .events import _ingest_stream_line
 from .tasks import TaskRecord, _write_task_meta
 
@@ -95,6 +96,15 @@ async def run_process(
     grace_sigint_seconds: float,
     grace_sigterm_seconds: float,
 ) -> str:
+    stop = Path(record.job_dir, "stop.request") if record.job_dir else None
+    if stop and stop.exists():
+        raise asyncio.CancelledError
+    idle, ceiling = record.idle_timeout_seconds, record.max_runtime_seconds
+    if idle < 0 or ceiling < 0:
+        raise ValueError("Timeout values must be non-negative")
+    start = record.last_event_at = time.monotonic()
+    record.last_event_ts = time.time()
+
     if record.read_only:
         output = (
             f"Write any requested report only to {record.output_dir} ($LIGONG_OUTPUT_DIR)."
@@ -105,29 +115,59 @@ async def run_process(
             f"{append_system_prompt or ''}\nReview only. Project files are read-only. "
             f"Temporary files are discarded. {output}"
         ).strip()
-    cmd = _build_qoder_command(
-        record.prompt,
-        record.exec_cwd,
-        model=record.model,
-        reasoning_effort=record.reasoning_effort,
-        permission_mode=permission_mode,
-        resume_session_id=resume_session_id,
-        append_system_prompt=append_system_prompt,
-        strict_mcp_config=strict_mcp_config,
-    )
+    backend = get_backend(record.backend)
+    worker_name = "qodercli" if record.backend == "qoder" else record.backend
+    build_kwargs = {
+        "model": record.model,
+        "reasoning_effort": record.reasoning_effort,
+        "permission_mode": permission_mode,
+        "resume_session_id": resume_session_id,
+        "append_system_prompt": append_system_prompt,
+        "strict_mcp_config": strict_mcp_config,
+        "read_only": record.read_only,
+    }
+    build_async = getattr(backend, "build_command_async", None)
+    if callable(build_async):
+        if ceiling > 0:
+            build_kwargs["probe_timeout"] = min(3.0, ceiling)
+            build_kwargs["deadline"] = start + ceiling
+        cmd = await build_async(record.prompt, record.exec_cwd, **build_kwargs)
+    else:
+        cmd = await asyncio.to_thread(
+            backend.build_command, record.prompt, record.exec_cwd, **build_kwargs
+        )
     if record.read_only:
-        cmd = read_only_command(cmd, cwd=record.exec_cwd, output_dir=record.output_dir)
-    stop = Path(record.job_dir, "stop.request") if record.job_dir else None
+        backend_binds = await asyncio.to_thread(
+            backend.readonly_home_binds, Path("/dev/shm/ligong-home")
+        )
+        cmd = await asyncio.to_thread(
+            read_only_command,
+            cmd,
+            cwd=record.exec_cwd,
+            output_dir=record.output_dir,
+            backend_binds=backend_binds,
+        )
     if stop and stop.exists():
         raise asyncio.CancelledError
-    idle, ceiling = record.idle_timeout_seconds, record.max_runtime_seconds
-    if idle < 0 or ceiling < 0:
-        raise ValueError("Timeout values must be non-negative")
-    start = record.last_event_at = time.monotonic()
-    record.last_event_ts = time.time()
+    if ceiling > 0 and (time.monotonic() - start) >= ceiling:
+        record.timeout_reason = "max_runtime"
+        record.error = (
+            f"{worker_name} exceeded max_runtime ({ceiling:.0f}s) before starting "
+            f"(last: {record.last_activity})"
+        )
+        return "timeout"
+    worker_env = os.environ.copy()
+    try:
+        depth = int(worker_env.get("LIGONG_NESTING_DEPTH", "0"))
+    except ValueError:
+        depth = 0
+    worker_env["LIGONG_WORKER"] = "1"
+    worker_env["LIGONG_WORKER_BACKEND"] = record.backend
+    worker_env["LIGONG_NESTING_DEPTH"] = str(depth + 1)
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=record.exec_cwd,
+        env=worker_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
@@ -154,7 +194,7 @@ async def run_process(
                     remaining = limit - (now - since)
                     if remaining <= 0:
                         record.timeout_reason = reason
-                        record.error = f"qodercli {reason} after {limit:g}s ({record.last_activity})"
+                        record.error = f"{worker_name} {reason} after {limit:g}s ({record.last_activity})"
                         return "timeout"
                     delay = min(delay, remaining)
             done, pending = await asyncio.wait(
@@ -164,10 +204,10 @@ async def run_process(
                 finished.result()  # Surface a reader exception before waiting for process exit.
 
         if proc.returncode or record.error:
-            record.error = record.error or f"qodercli exited with code {proc.returncode}"
+            record.error = record.error or f"{worker_name} exited with code {proc.returncode}"
             return "failed"
         if record.result is None:
-            record.error = "qodercli exited without a valid final result event"
+            record.error = f"{worker_name} exited without a valid final result event"
             return "failed"
         return "completed"
     finally:

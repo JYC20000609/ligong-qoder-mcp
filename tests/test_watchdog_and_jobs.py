@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ligong.cli import build_parser
+from ligong.cli import _cmd_doctor, _compact_task_payload, build_parser
 from ligong.jobs import format_event_line, inspect_job, list_jobs, stop_job, task_icon
 from ligong.server import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -55,7 +55,9 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 4, "resul
             with mock.patch.dict(
                 os.environ,
                 {
+                    "LIGONG_DEFAULT_BACKEND": "qoder",
                     "QODERCLI_BIN": str(fake),
+                    "CODEX_BIN": "/nonexistent/codex",
                     "LIGONG_RUNS_DIR": str(runs_dir),
                     "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
                 },
@@ -108,7 +110,9 @@ time.sleep(30)
             with mock.patch.dict(
                 os.environ,
                 {
+                    "LIGONG_DEFAULT_BACKEND": "qoder",
                     "QODERCLI_BIN": str(fake),
+                    "CODEX_BIN": "/nonexistent/codex",
                     "LIGONG_RUNS_DIR": str(runs_dir),
                     "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
                 },
@@ -163,7 +167,9 @@ time.sleep(30)
             with mock.patch.dict(
                 os.environ,
                 {
+                    "LIGONG_DEFAULT_BACKEND": "qoder",
                     "QODERCLI_BIN": str(fake),
+                    "CODEX_BIN": "/nonexistent/codex",
                     "LIGONG_RUNS_DIR": str(runs_dir),
                     "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
                 },
@@ -260,7 +266,10 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 2, "resul
 """,
             )
             env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env["LIGONG_DEFAULT_BACKEND"] = "qoder"
             env["QODERCLI_BIN"] = str(fake)
+            env["CODEX_BIN"] = "/nonexistent/codex"
             env["LIGONG_RUNS_DIR"] = str(runs_dir)
             env["LIGONG_STATS_FILE"] = str(tmp / "stats.jsonl")
 
@@ -344,7 +353,10 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "resul
 """,
             )
             env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env["LIGONG_DEFAULT_BACKEND"] = "qoder"
             env["QODERCLI_BIN"] = str(fake)
+            env["CODEX_BIN"] = "/nonexistent/codex"
             env["LIGONG_RUNS_DIR"] = str(runs_dir)
             env["LIGONG_STATS_FILE"] = str(tmp / "stats.jsonl")
 
@@ -412,7 +424,10 @@ time.sleep(60)
 """,
             )
             env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env["LIGONG_DEFAULT_BACKEND"] = "qoder"
             env["QODERCLI_BIN"] = str(fake)
+            env["CODEX_BIN"] = "/nonexistent/codex"
             env["LIGONG_RUNS_DIR"] = str(runs_dir)
             env["LIGONG_STATS_FILE"] = str(tmp / "stats.jsonl")
 
@@ -474,6 +489,216 @@ time.sleep(60)
             {"kind": "start", "label": "rep", "read_only": True, "output_dir": "/tmp/out"}
         )
         self.assertIn("📊 rep", line_rep)
+
+    def test_cli_compact_stdout_vs_full_json_and_disk_result(self) -> None:
+        compacted = _compact_task_payload(
+            {
+                "task_id": "q-1",
+                "status": "completed",
+                "result": "ok",
+                "error": None,
+                "worktree_path": None,
+                "stderr": "",
+                "git_diff": "",
+                "read_only": False,
+                "idle_seconds": 0.0,
+                "preexisting_files_excluded": 0,
+                "idle_timeout_seconds": 0,
+                "max_runtime_seconds": 0,
+                "usage": {
+                    "reported_input_tokens": 0,
+                    "reported_output_tokens": 0,
+                    "context_usage_ratio": 0.0,
+                    "duration_api_ms": 0,
+                    "estimated_prompt_tokens": 12,
+                    "estimated_output_tokens": 3,
+                },
+            }
+        )
+        self.assertNotIn("error", compacted)
+        self.assertNotIn("stderr", compacted)
+        self.assertNotIn("git_diff", compacted)
+        self.assertNotIn("read_only", compacted)
+        self.assertNotIn("idle_seconds", compacted)
+        self.assertEqual(compacted["idle_timeout_seconds"], 0)
+        self.assertEqual(compacted["max_runtime_seconds"], 0)
+        self.assertEqual(
+            compacted["usage"],
+            {"estimated_prompt_tokens": 12, "estimated_output_tokens": 3},
+        )
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            work_dir = tmp / "work"
+            work_dir.mkdir()
+            fake = _write_fake_qoder(
+                tmp,
+                "fake_ok.py",
+                'import json\nprint(json.dumps({"type":"result","subtype":"success","num_turns":1,"result":"OK"}), flush=True)\n',
+            )
+            env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env["LIGONG_DEFAULT_BACKEND"] = "qoder"
+            env["QODERCLI_BIN"] = str(fake)
+            env["CODEX_BIN"] = "/nonexistent/codex"
+            env["LIGONG_RUNS_DIR"] = str(runs_dir)
+            env["LIGONG_STATS_FILE"] = str(tmp / "stats.jsonl")
+
+            compact_proc = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "run", "--cwd", str(work_dir), "--no-worktree", "-q", "hi"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(len(compact_proc.stdout.strip().splitlines()), 1)
+            compact_data = json.loads(compact_proc.stdout)
+            self.assertNotIn("stderr", compact_data)
+            self.assertNotIn("worktree_path", compact_data)
+            disk_result = json.loads(Path(compact_data["result_file"]).read_text(encoding="utf-8"))
+            self.assertIn("stderr", disk_result)
+            self.assertIn("worktree_path", disk_result)
+
+            full_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ligong.cli",
+                    "run",
+                    "--cwd",
+                    str(work_dir),
+                    "--no-worktree",
+                    "-q",
+                    "--full-json",
+                    "hi",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertGreater(len(full_proc.stdout.strip().splitlines()), 5)
+            full_data = json.loads(full_proc.stdout)
+            self.assertIn("stderr", full_data)
+            self.assertIn("worktree_path", full_data)
+
+    def test_merge_and_clean_by_task_id_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            wt_root = tmp / "worktrees"
+            repo = tmp / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True, capture_output=True)
+            (repo / "base.txt").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+            fake = _write_fake_qoder(
+                tmp,
+                "fake_edit.py",
+                (
+                    "import json, sys\n"
+                    "from pathlib import Path\n"
+                    "Path(sys.argv[-1]).write_text('hello\\n', encoding='utf-8')\n"
+                    'print(json.dumps({"type":"result","subtype":"success","num_turns":1,"result":"edited"}), flush=True)\n'
+                ),
+            )
+            env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env["LIGONG_DEFAULT_BACKEND"] = "qoder"
+            env["QODERCLI_BIN"] = str(fake)
+            env["CODEX_BIN"] = "/nonexistent/codex"
+            env["LIGONG_RUNS_DIR"] = str(runs_dir)
+            env["QODER_MCP_WORKTREE_ROOT"] = str(wt_root)
+            env["LIGONG_STATS_FILE"] = str(tmp / "stats.jsonl")
+
+            # 1) ligong run -> ligong merge <task_id>
+            run1 = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "run", "--cwd", str(repo), "--worktree-name", "add-a", "-q", "a.txt"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            tid1 = json.loads(run1.stdout)["task_id"]
+            merge1 = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "merge", tid1],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertTrue(json.loads(merge1.stdout)["ok"])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "hello\n")
+
+            # 2) ligong run -> ligong clean <task_id> --force
+            run2 = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "run", "--cwd", str(repo), "--worktree-name", "add-b", "-q", "b.txt"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            tid2 = json.loads(run2.stdout)["task_id"]
+            clean2 = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "clean", tid2, "--force"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertTrue(json.loads(clean2.stdout)["ok"])
+            self.assertFalse((repo / "b.txt").exists())
+
+            # 3) Fail-closed checks: mixed flags, path traversal, missing args
+            bad_mix = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "merge", tid1, "--repo", str(repo)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_mix.returncode, 2)
+            bad_path = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "merge", "../evil"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_path.returncode, 2)
+            missing = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "clean"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(missing.returncode, 2)
+
+    def test_doctor_reports_git_and_bwrap_status(self) -> None:
+        import contextlib
+        import io
+
+        args = build_parser().parse_args(["doctor"])
+        with (
+            mock.patch.dict(os.environ, {"LIGONG_DEFAULT_BACKEND": "qoder"}),
+            mock.patch("ligong.cli._resolve_qoder_bin", return_value="/nonexistent/qodercli"),
+            mock.patch("ligong.cli.resolve_codex_bin", return_value="/nonexistent/codex"),
+            mock.patch("ligong.cli.shutil.which", side_effect=lambda name: None if name == "bwrap" else "/usr/bin/git"),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = asyncio.run(_cmd_doctor(args))
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertFalse(data["read_only_ready"])
+        self.assertIn("bubblewrap", data["read_only_error"])
 
     def test_toml_string_escaping(self) -> None:
         with tempfile.TemporaryDirectory() as d:

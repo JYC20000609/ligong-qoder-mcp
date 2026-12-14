@@ -136,11 +136,22 @@ def trace_enabled() -> bool:
     return os.environ.get("LIGONG_TRACE", "1").strip().lower() not in ("0", "no", "false")
 
 
+def check_recursion_guard() -> None:
+    """Prevent accidental nested Ligong worker recursion unless explicitly opted in."""
+    if os.environ.get("LIGONG_WORKER") == "1" and os.environ.get("LIGONG_ALLOW_NESTED") != "1":
+        parent = os.environ.get("LIGONG_WORKER_BACKEND", "worker")
+        raise RuntimeError(
+            f"Refusing nested ligong invocation inside an active Ligong {parent} worker "
+            "(set LIGONG_ALLOW_NESTED=1 to override)."
+        )
+
+
 def read_only_command(
     cmd: list[str],
     *,
     cwd: str | None = None,
     output_dir: str | None = None,
+    backend_binds: list[str] | None = None,
 ) -> list[str]:
     """Give the worker a private home and /tmp. Only a dedicated report directory persists."""
     bwrap = shutil.which("bwrap")
@@ -172,8 +183,6 @@ def read_only_command(
         "0700",
         "--dir",
         str(private),
-        "--dir",
-        str(private / ".qoder"),
         "--dir",
         str(private / ".config"),
         "--dir",
@@ -231,23 +240,11 @@ def read_only_command(
     for source in inputs:
         if source != tmp and source.is_relative_to(tmp) and source.exists():
             args += ["--ro-bind", str(source), str(source)]
-    # Authentication and installation settings are read-only. Never copy the user's
-    # projects, logs, history or runtime directories into another task's home.
-    for name in (
-        ".auth",
-        ".config.json",
-        "settings.json",
-        "installation_id",
-        "enterprise",
-        "state.json",
-        "umid-cache.json",
-        ".models",
-        "bin",
-        "security-resources",
-    ):
-        source = Path.home() / ".qoder" / name
-        if source.exists():
-            args += ["--ro-bind", str(source), str(private / ".qoder" / name)]
+    if backend_binds is None:
+        from .backends.qoder import QoderBackend
+
+        backend_binds = QoderBackend().readonly_home_binds(private)
+    args += backend_binds
     if output_dir:
         output = Path(output_dir).expanduser().resolve()
         if (
@@ -255,6 +252,7 @@ def read_only_command(
             or root.is_relative_to(output)
             or output.is_relative_to("/dev/shm")
             or output.is_relative_to(Path.home() / ".qoder")
+            or output.is_relative_to(Path.home() / ".codex")
         ):
             raise ValueError(
                 "--output-dir must be a dedicated directory outside the project and runtime"

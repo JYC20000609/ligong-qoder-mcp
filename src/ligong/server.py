@@ -9,17 +9,20 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .backends import get_backend, resolve_backend_name
 from .config import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_REASONING_EFFORT_FALLBACK,
+    VALID_PERMISSION_MODES,
     _build_qoder_command,
     _resolve_idle_timeout,
     _resolve_max_runtime,
     _resolve_model,
     _resolve_qoder_bin,
     _resolve_reasoning_effort,
+    check_recursion_guard,
     trace_enabled,
 )
 from .engine import run_process
@@ -136,6 +139,7 @@ def _publish(record: TaskRecord, status: str) -> None:
             {
                 "task_id": record.task_id,
                 "status": record.status,
+                "backend": record.backend,
                 "model": record.model,
                 "reasoning_effort": record.reasoning_effort,
                 "turns_completed": record.turns_completed,
@@ -178,6 +182,8 @@ async def _execute_task(
     label: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
+    if record.status != "running":
+        return
     record.idle_timeout_seconds = (
         idle_timeout_seconds if idle_timeout_seconds is not None else _resolve_idle_timeout(None)
     )
@@ -197,7 +203,10 @@ async def _execute_task(
         baseline_ready = False
         try:
             job_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            record.reasoning_effort = _resolve_reasoning_effort(reasoning_effort)
+            backend_impl = get_backend(record.backend)
+            record.permission_mode = permission_mode
+            if reasoning_effort is not None:
+                record.reasoning_effort = backend_impl.resolve_reasoning_effort(reasoning_effort)
             _write_task_meta(record)
             active = job_dir.parent / ".active"
             active.mkdir(mode=0o700, exist_ok=True)
@@ -234,6 +243,7 @@ async def _execute_task(
                 record,
                 {
                     "kind": "start",
+                    "backend": record.backend,
                     "model": record.model,
                     "reasoning_effort": record.reasoning_effort,
                     "progress_file": record.progress_file,
@@ -285,18 +295,30 @@ async def _prepare_task_record(
     use_worktree: bool,
     worktree_name: str | None,
     model: str | None,
+    reasoning_effort: str | None = None,
+    permission_mode: str = "bypass_permissions",
+    backend: str | None = None,
     task_id: str | None = None,
     read_only: bool = False,
     output_dir: str | None = None,
     detached: bool = False,
 ) -> TaskRecord:
-    cwd_path = Path(cwd).expanduser().resolve()
-    if not cwd_path.is_dir():
+    check_recursion_guard()
+    if not isinstance(permission_mode, str) or permission_mode not in VALID_PERMISSION_MODES:
+        raise ValueError(
+            f"Invalid permission_mode '{permission_mode}'. "
+            f"Must be one of: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+        )
+    cwd_path = await asyncio.to_thread(lambda: Path(cwd).expanduser().resolve())
+    if not await asyncio.to_thread(cwd_path.is_dir):
         raise ValueError(f"Working directory does not exist: {cwd_path}")
 
     if output_dir and not read_only:
         raise ValueError("--output-dir requires --read-only")
-    effective_model = _resolve_model(model)
+    backend_name = resolve_backend_name(backend)
+    backend_impl = get_backend(backend_name)
+    effective_model = backend_impl.resolve_model(model)
+    effective_effort = backend_impl.resolve_reasoning_effort(reasoning_effort)
     resolved_task_id = task_id or f"q-{uuid.uuid4().hex[:8]}"
     exec_cwd = str(cwd_path)
     worktree_path: str | None = None
@@ -321,7 +343,10 @@ async def _prepare_task_record(
         exec_cwd=exec_cwd,
         worktree_path=worktree_path,
         branch=branch,
+        backend=backend_name,
         model=effective_model,
+        reasoning_effort=effective_effort,
+        permission_mode=permission_mode,
         read_only=read_only,
         output_dir=str(Path(output_dir).expanduser().resolve()) if output_dir else None,
         detached=detached,
@@ -389,8 +414,9 @@ async def dispatch_to_qoder(
     max_diff_chars: int = 20000,
     read_only: bool = False,
     output_dir: str | None = None,
+    backend: str | None = None,
 ) -> dict[str, Any]:
-    """Run a coding task via qodercli and return structured output + git diff.
+    """Run a coding/review task via a Ligong worker backend (default: qoder; supports codex).
 
     With read_only, use output_dir to keep a report in a dedicated empty directory outside the project.
     Uses an activity-based idle watchdog (`idle_timeout_seconds`, default 300s) plus a generous
@@ -403,6 +429,9 @@ async def dispatch_to_qoder(
         use_worktree=use_worktree,
         worktree_name=worktree_name,
         model=model,
+        reasoning_effort=reasoning_effort,
+        permission_mode=permission_mode,
+        backend=backend,
         read_only=read_only,
         output_dir=output_dir,
     )
@@ -444,6 +473,7 @@ async def start_qoder_task(
     max_diff_chars: int = 20000,
     read_only: bool = False,
     output_dir: str | None = None,
+    backend: str | None = None,
 ) -> dict[str, Any]:
     """Launch a task. With read_only, use output_dir for a persistent report outside the project."""
     record = await _prepare_task_record(
@@ -452,6 +482,9 @@ async def start_qoder_task(
         use_worktree=use_worktree,
         worktree_name=worktree_name,
         model=model,
+        reasoning_effort=reasoning_effort,
+        permission_mode=permission_mode,
+        backend=backend,
         read_only=read_only,
         output_dir=output_dir,
     )
@@ -481,10 +514,11 @@ async def run_qoder_batch(
     wait_seconds: int = 120,
     max_diff_chars: int = 20000,
     read_only: bool = False,
+    backend: str | None = None,
 ) -> dict[str, Any]:
-    """Run multiple qodercli tasks in parallel and wait up to wait_seconds for them.
+    """Run multiple worker tasks in parallel and wait up to wait_seconds for them.
 
-    Each item may override `name`, `prompt`, `cwd`, `use_worktree`, `worktree_name`,
+    Each item may override `name`, `prompt`, `cwd`, `backend`, `use_worktree`, `worktree_name`,
     `read_only`, `output_dir`, `model`, `reasoning_effort`, `idle_timeout`, and `timeout`. Returns status='running' with a
     `next_action` hint if any task is still running after the safe wait window.
     """
@@ -518,12 +552,19 @@ async def run_qoder_batch(
             rec_max_diff = int(item.get("max_diff_chars", max_diff_chars))
             if min(rec_timeout, rec_idle_timeout, rec_max_diff) < 0:
                 raise ValueError("Timeout and diff limits must be non-negative")
+            raw_perm = item.get("permission_mode")
+            rec_permission_mode = "bypass_permissions" if raw_perm is None else raw_perm
+            raw_backend = item.get("backend")
+            rec_backend = backend if raw_backend is None else raw_backend
             record = await _prepare_task_record(
                 prompt,
                 task_cwd,
                 use_worktree=use_wt,
                 worktree_name=wt_name,
                 model=rec_model,
+                reasoning_effort=rec_effort,
+                permission_mode=rec_permission_mode,
+                backend=rec_backend,
                 read_only=read_only or bool(item.get("read_only")),
                 output_dir=item.get("output_dir"),
             )
@@ -535,7 +576,7 @@ async def run_qoder_batch(
                 "name": name,
                 "record": record,
                 "reasoning_effort": rec_effort,
-                "permission_mode": item.get("permission_mode", "bypass_permissions"),
+                "permission_mode": rec_permission_mode,
                 "timeout_seconds": rec_timeout,
                 "idle_timeout_seconds": rec_idle_timeout,
                 "max_diff_chars": rec_max_diff,
@@ -546,7 +587,11 @@ async def run_qoder_batch(
 
     async def _run_with_sem(entry: dict[str, Any]) -> None:
         record = entry["record"]
+        if record.status != "running":
+            return
         async with sem:
+            if record.status != "running":
+                return
             await _execute_task(
                 record,
                 reasoning_effort=entry["reasoning_effort"],
@@ -560,7 +605,7 @@ async def run_qoder_batch(
 
     for entry in prepared:
         record = entry.get("record")
-        if record is not None:
+        if record is not None and record.status == "running":
             record._bg_task = asyncio.create_task(_run_with_sem(entry))
 
     entries = prepared

@@ -98,7 +98,9 @@ class IsolatedReview(unittest.IsolatedAsyncioTestCase):
         env = patch.dict(
             os.environ,
             HOME=str(self.root),
+            LIGONG_DEFAULT_BACKEND="qoder",
             QODERCLI_BIN=str(fake_worker(self.root)),
+            CODEX_BIN="/nonexistent/codex",
             LIGONG_RUNS_DIR=str(self.root / "runs"),
             LIGONG_STATS_FILE=str(self.root / "stats.jsonl"),
             GIT_CONFIG_GLOBAL=os.devnull,
@@ -482,7 +484,21 @@ class TaskReview(IsolatedReview):
             last_activity="python -c 'print(1 + 2)'",
         )
         argv = shlex.split(record.build_recovery_hint())
-        self.assertEqual(len(argv), 6)
+        self.assertEqual(len(argv), 10)
+        self.assertEqual(
+            argv[:9],
+            [
+                "ligong",
+                "run",
+                "--backend",
+                "qoder",
+                "--permission-mode",
+                "bypass_permissions",
+                "--cwd",
+                "work dir",
+                "--no-worktree",
+            ],
+        )
         self.assertIn(record.last_activity, argv[-1])
         self.assertIn(record.progress_file, argv[-1])
 

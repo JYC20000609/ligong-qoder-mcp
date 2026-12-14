@@ -46,6 +46,69 @@ def estimate_tokens(text: str) -> int:
     return round(cjk * 1.2 + other / 4)
 
 
+def format_token_short(count: int) -> str:
+    """Format token count compactly (e.g. 38100 -> '38.1k', 1200000 -> '1.2M')."""
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 1_000:
+        return f"{count / 1_000:.1f}k"
+    return str(max(0, int(count)))
+
+
+def format_offload_summary(
+    worker_tokens: int,
+    boundary_tokens: int,
+    *,
+    source: str = "reported",
+) -> dict[str, Any]:
+    """Build deterministic offload estimate + human-readable badge hint from worker vs boundary tokens."""
+    worker_tokens = max(0, int(worker_tokens))
+    boundary_tokens = max(0, int(boundary_tokens))
+    if worker_tokens < 500:
+        return {}
+    saved_tokens = max(0, worker_tokens - boundary_tokens)
+    saving_pct = round(saved_tokens / worker_tokens * 100) if worker_tokens > 0 else 0
+    if saved_tokens >= 500 and saving_pct >= 10:
+        hint = f"省 ~{format_token_short(saved_tokens)} tok (~{saving_pct}%)"
+    else:
+        hint = f"分担 ~{format_token_short(worker_tokens)} tok"
+    return {
+        "worker_tokens_est": worker_tokens,
+        "boundary_tokens_est": boundary_tokens,
+        "estimated_saved_tokens": saved_tokens,
+        "estimated_saving_pct": saving_pct,
+        "offload_source": source,
+        "offload_hint": hint,
+    }
+
+
+def compute_offload_summary(
+    *,
+    reported_input_tokens: int = 0,
+    reported_output_tokens: int = 0,
+    context_usage_ratio: float = 0.0,
+    estimated_prompt_tokens: int = 0,
+    estimated_output_tokens: int = 0,
+    diff_tokens: int = 0,
+) -> dict[str, Any]:
+    """Estimate worker-absorbed tokens vs boundary tokens exchanged with the Brain."""
+    reported_total = max(0, int(reported_input_tokens)) + max(0, int(reported_output_tokens))
+    if reported_total > 0:
+        worker_tokens = reported_total
+        source = "reported"
+    elif context_usage_ratio > 0:
+        worker_tokens = round(float(context_usage_ratio) * CONTEXT_WINDOW_TOKENS)
+        source = "context_ratio"
+    else:
+        return {}
+    boundary_tokens = (
+        max(0, int(estimated_prompt_tokens))
+        + max(0, int(estimated_output_tokens))
+        + max(0, int(diff_tokens))
+    )
+    return format_offload_summary(worker_tokens, boundary_tokens, source=source)
+
+
 def record_task_stats(entry: dict[str, Any], stats_file: Path | None = None) -> None:
     path = stats_file or _default_stats_file()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
