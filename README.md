@@ -4,7 +4,7 @@
 
 # ligong-qoder-mcp
 
-**主模型负责规划和验收，Ligong 调用本地 `qodercli` 并行执行任务。**
+**主模型负责规划与验收（Architect），Ligong 调用本地 Worker（默认 `qodercli`，支持可插拔 `codex` 后端）并行执行任务。**
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-2.x-6B4FBB?logo=anthropic&logoColor=white)](https://modelcontextprotocol.io/)
@@ -18,8 +18,8 @@
 [快速开始](#-快速开始) •
 [CLI 命令](#-cli-使用指南) •
 [MCP 模式](#-mcp-server-模式) •
-[多大脑支持矩阵](#-多大脑支持矩阵) •
-[大脑接入](#-接入-antigravity--其他大脑)
+[多大脑接入](#-多大脑接入) •
+[环境变量](#-环境变量)
 
 </div>
 
@@ -100,37 +100,6 @@ flowchart LR
     REV -->|"🗑️ 放弃改动"| CL["🧹 ligong clean<br/>强制清理 Worktree"]
 ```
 
-### 零轮询时序（省额度原理）
-
-```mermaid
-sequenceDiagram
-    participant Brain as 🧠 主力大脑 (Antigravity)
-    participant Ligong as ⚡ ligong batch / run
-    participant Qoder as ⚙️ qodercli (Qwen4-Max)
-
-    Brain->>Ligong: 1. 下发任务 Spec (后台执行，立即结束本轮)
-    Note over Brain: 💤 大脑休眠：0 轮询 / 0 定时闹钟 / 0 额度消耗
-    par 内部并发执行
-        Ligong->>Qoder: 启动 Worker 1 (stream-json + --strict-mcp-config)
-        Ligong->>Qoder: 启动 Worker 2 (stream-json + --strict-mcp-config)
-    end
-    Qoder-->>Ligong: 实时流式事件 (session_id / turns / tool_use / result)
-    Ligong->>Ligong: 采集 git status + git diff + 未跟踪文本文件预览
-    Ligong-->>Brain: 2. 进程退出，一次性返回聚合 JSON
-    Brain->>Ligong: 3. 审查通过 → ligong merge 一键合并清理
-```
-
----
-
-## ✨ 核心特性
-
-- ⚡ **极速冷启动**：默认 `--strict-mcp-config`，自动屏蔽 Qoder 外部 Office/插件 MCP，启动零阻塞，完整保留 `Read`/`Edit`/`Write`/`Bash`/`Grep`/`Glob` 等原生工具。
-- 📡 **实时 `stream-json` 追踪 + 超时保现场**：实时提取 `session_id`、`turns_completed`、`last_activity`；即使撞到超时也会保留已跑轮次、`partial_text`、`git_diff` 与一键续跑命令 `resume_hint`。
-- 🔀 **单命令多路并发 (`ligong batch`)**：一个 JSON 清单即可同时跑多个隔离 Qoder 子进程，全部结束后只唤醒大脑一次。
-- 🌿 **Git Worktree 安全隔离**：所有 worktree 统一托管在 `~/.cache/qoder-mcp/worktrees/`，绝不污染主仓库 `git status`；内置未跟踪文本文件 diff 预览（自动跳过二进制文件）。
-- 🛡️ **合并校验与冲突回滚**。记录任务起点、目标分支和工作树。验收差异覆盖 Worker 自行提交的代码和未提交改动。合并前复核文件快照，发现变化即拒绝合并。冲突时尝试回滚，返回 `aborted` 或 `abort_error`。
-- 🔌 **双模运行**：同时提供零轮询 **`ligong` CLI** 与标准 **`ligong-mcp` Server**（基于官方 `mcp 2.x`）。
-
 ---
 
 ## 🚀 快速开始
@@ -138,10 +107,10 @@ sequenceDiagram
 ### 前置条件
 
 - Python `>= 3.10` & [`uv`](https://docs.astral.sh/uv/)
-- 本地已安装并登录 [`qodercli`](https://qoder.com/)（建议 `>= 1.0.47`）
+- 本地已安装并登录 [`qodercli`](https://qoder.com/)（建议 `>= 1.0.47`），或已登录 `codex` CLI（使用 `--backend codex` 时）
 - 只读审查需要 Linux、Bubblewrap（`bwrap`）和可用的用户命名空间。
 
-### 安装与配置全局命令
+### 安装与自检
 
 ```bash
 git clone git@github.com:qianxunslimg/ligong-qoder-mcp.git
@@ -150,38 +119,17 @@ uv sync
 
 # 软链到 PATH，任意目录直接敲 ligong
 ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong
-```
 
-### 一键自检
-
-```bash
+# 自检后端、git 与 bwrap 只读沙箱；查看账号可用模型
 ligong doctor
-```
-
-正常输出示例：
-
-```json
-{
-  "ok": true,
-  "qodercli_bin": "/home/user/.local/bin/qodercli",
-  "qodercli_version": "1.0.47",
-  "default_model": "Qwen4-Max",
-  "default_reasoning_effort": "max",
-  "error": null
-}
+ligong models
 ```
 
 ---
 
 ## 🛠️ CLI 使用指南
 
-### 1. 查看账号可用模型
-
-```bash
-ligong models
-```
-
-### 2. 单任务派发 (`ligong run`)
+### 1. 单任务派发 (`ligong run`)
 
 ```bash
 # ✍️ 写代码模式：默认自动建隔离 worktree + qoder 后端 (Qwen4-Max + max 推理)
@@ -224,7 +172,7 @@ ligong run --cwd /path/to/repo --read-only --output-dir "$report_dir" \
 >
 > **活性看门狗 + 零浪费落盘**：Ligong 默认采用**基于进展的活性看门狗**（`--idle-timeout 300`，连续 5 分钟没有可识别的进度事件才判定卡死）+ 宽松总上限（`--max-runtime 3600`，`0` 为不限），到达总上限仍会终止任务。每轮进展实时写入 `~/.cache/ligong/runs/<task_id>/progress.md`，中断时按 `SIGINT → SIGTERM → SIGKILL` 优雅退出并自动给出安全接力指令。
 
-### 3. 持久化后台任务 (`ligong start` / `wait` / `status` / `jobs` / `stop`)
+### 2. 持久化后台任务 (`ligong start` / `wait` / `status` / `watch` / `jobs` / `stop`)
 
 对于超长重任务，如果担心外层客户端 Shell 超时断连，可直接启动**脱离 Shell 的持久化后台任务**：
 
@@ -258,7 +206,7 @@ ligong prune --days 30
 >
 > **告别黑盒**：`ligong run` / `batch` / `wait` 在运行期间会自动把每轮的思考摘要与工具调用以**极简单行**实时刷到 `stderr`（不污染 `stdout` 的结构化 JSON，可用 `-q` / `LIGONG_QUIET=1` 静音），同时将完整思考链与轨迹落盘至 `progress.md` 和 `events.jsonl`。
 
-### 4. 多路并行批处理 (`ligong batch`)
+### 3. 多路并行批处理 (`ligong batch`)
 
 准备任务清单 `/tmp/tasks.json`：
 
@@ -288,37 +236,26 @@ ligong prune --days 30
 ligong batch --cwd /path/to/repo --tasks-file /tmp/tasks.json --concurrency 4
 ```
 
-### 5. 重新验收、合并与清理
+### 4. 重新验收、合并与清理 (`ligong review` / `merge` / `clean`)
 
-同一个托管工作树只允许一个 Ligong 写任务。运行中的任务持有跨进程文件锁，其他任务从子目录或用 `--no-worktree` 进入也不能抢占。重新验收、合并和清理同样检查该锁。续修成功启动后，后续操作使用新任务 ID。
-
-如果手动改过工作树，或者想接管超时、失败、取消任务留下的成果，先运行下面的命令。它在本地生成从任务起点到当前文件的完整差异并记录新快照，无需调用模型。原任务状态保留在 `task_status` 和原始结果中。
+- **互斥锁与快照**：同一托管 worktree 同时只允许一个写任务；人工改过工作树或接管中断/超时任务前，先运行 `ligong review <task_id>`（纯本地生成最新 diff 与快照，不调用模型）。
+- **合并与清理**：目标仓库须干净且仍在原分支，遇冲突自动 `git merge --abort`。
 
 ```bash
+# 🔍 人工修改或中断后重新验收
 ligong review <task_id>
-```
 
-检查返回的 `git_diff`、`git_diff_stat` 和测试结果后，再执行合并。再次修改文件会让快照失效。执行中的任务、已被后续任务接管的工作树、未解决的索引冲突都不能用重新验收绕过。
-
-```bash
-# ✅ 验收通过（推荐）：直接按 task_id 提交 worktree → 合并回主分支 → 清理临时分支
+# ✅ 验收通过（推荐）：按 task_id 提交 worktree → 合并回主分支 → 清理临时分支
 ligong merge <task_id>
 
-# 🗑️ 放弃改动（推荐）：直接按 task_id 强制移除 worktree 并删掉临时分支
+# 🗑️ 放弃改动（推荐）：按 task_id 强制移除 worktree 并删掉临时分支
 ligong clean <task_id> --force
-
-# 也完全兼容显式路径参数（适合旧记录或脚本调用）
-ligong merge --repo /path/to/repo \
-  --worktree ~/.cache/qoder-mcp/worktrees/my-repo/feat-auth \
-  --branch qoder/feat-auth
 ```
 
 > [!TIP]
-> `ligong run` / `batch` / `wait` 的终端 `stdout` 默认输出精简 JSON（自动省略 `null`/空字段以减少大脑 Token 消耗；落盘 `result.json` 仍保留 100% 全量字段，需要完整终端输出可加 `--full-json`）。`ligong doctor` 会同时检查 `qodercli`、`git` 与 `bwrap` 只读沙箱可用性。
+> `ligong run` / `batch` / `wait` 的终端 `stdout` 默认输出精简 JSON（自动省略 `null`/空字段以减少大脑 Token 消耗；落盘 `result.json` 仍保留 100% 全量字段，需要完整终端输出可加 `--full-json`）。任务完成后还会自动在 `usage.offload_hint`（及 `batch` 顶层 `offload_hint`）给出确定性节省提示——在 Antigravity 会话内自动读取当前 `transcript.jsonl` 本轮大脑消耗，计算 `本轮省 ~XXk tok (~XX%)`；独立终端下明确标为 `单任务省 ~XXk tok (~XX%)`。`ligong doctor` 会同时检查 `qodercli`、`codex`、`git` 与 `bwrap` 只读沙箱可用性。
 
-合并前请检查完整差异，特别留意 `[truncated]`、二进制文件和新增文件。目标仓库必须干净且仍在任务启动时的分支上。工作树、分支或已审查的内容发生变化时，先重新核对，必要时在原工作树用 `--no-worktree` 续修。旧版本创建且缺少任务元数据的工作树需手工核对后通过 Git 处理。
-
-### 6. 令牌与工作量遥测 (`ligong stats`)
+### 5. 令牌与工作量遥测 (`ligong stats`)
 
 Ligong 会把每次任务的令牌估算与工作量指标追加写入本地账本 `~/.cache/ligong/stats.jsonl`（可用 `LIGONG_STATS_FILE` 覆盖），并可与 Antigravity 大脑转录对比：
 
@@ -389,42 +326,29 @@ ligong stats --stats-file /path/to/stats.jsonl
 
 ---
 
-## 🧠 多大脑支持矩阵
+## 🧠 多大脑接入
 
-`ligong setup <brain>` 一条命令即可把 Ligong 工作流接入不同大脑；规则文件只更新 `<!-- QODER_WORKER_START/END -->` 标记块，配套的 `qoder-worker/SKILL.md` 会整体刷新。已有手工配置的 Ligong MCP 条目会保留。
+`ligong setup <brain>` 一条命令即可把 Architect / Worker 编排规则幂等接入不同大脑（仅更新 `<!-- QODER_WORKER_START/END -->` 标记块，不影响你的其他自定义规则；支持 `--dry-run` 预览）：
 
 | 大脑 | 安装命令 | 写入内容 | 统计 |
 | :--- | :--- | :--- | :--- |
-| **Antigravity** | `ligong setup antigravity` | `~/.gemini/GEMINI.md`（零轮询规则）+ `~/.gemini/config/skills/qoder-worker/SKILL.md` | `ligong stats --brain antigravity` |
-| **VS Code Codex / Codex CLI** | `ligong setup codex`<br/>`ligong setup codex --with-mcp` | `~/.codex/AGENTS.md`（自动分流规则）+ `~/.codex/skills/qoder-worker/SKILL.md`（`--with-mcp` 额外把 `[mcp_servers.ligong]` 写入 `~/.codex/config.toml`） | `ligong stats --brain codex` |
-| **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md`（委派规则） | — |
-
-预览改动（不写盘）：`ligong setup codex --with-mcp --dry-run`
-
-查看所有大脑：`ligong stats --brain all`（默认）
-
----
-
-## 🤖 接入 Antigravity / 其他大脑
-
-> [!TIP]
-> 在 **Antigravity** 中，推荐直接在全局规则 `~/.gemini/GEMINI.md` 中配置 **CLI 零轮询模式**（无需在 `mcp_config.json` 中重复挂载），避免 MCP 180s 超时与双路径干扰。
+| **Antigravity** | `ligong setup antigravity` | `~/.gemini/GEMINI.md`（零轮询 CLI 规则，无需重复挂 MCP）+ `~/.gemini/config/skills/qoder-worker/SKILL.md` | `ligong stats --brain antigravity` |
+| **VS Code Codex / Codex CLI** | `ligong setup codex`<br/>`ligong setup codex --with-mcp` | `~/.codex/AGENTS.md` + `~/.codex/skills/qoder-worker/SKILL.md`（`--with-mcp` 额外写入 `~/.codex/config.toml`） | `ligong stats --brain codex` |
+| **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
 
 <details>
-<summary>📝 推荐写入 <code>~/.gemini/GEMINI.md</code> 的自动分流规则</summary>
+<summary>📝 查看 <code>ligong setup antigravity</code> 写入的 Architect / Worker 编排规则</summary>
 
 ```markdown
-## Ligong (Qoder Worker) Auto-Delegation
+## Ligong (`ligong` CLI) — Architect / Worker Orchestration
 
-- **Handle directly**: pure Q&A, quick lookups, architecture planning, root-cause debugging, and small edits (1–2 files or ≤30 lines).
-- **Auto-delegate via `ligong` CLI (`Qwen4-Max` + `max`)**: new features, multi-file refactoring, tests, batch edits, PR reviews, AND mechanical/low-complexity non-code heavy work (log/data analysis, report merging, doc updates, bulk file cleanup, scripts — use `--no-worktree` for non-git dirs).
-- **Prefer `ligong` over built-in subagents**: always use `ligong run` / `ligong batch` instead of spawning built-in subagents so heavy work burns Qoder quota instead of Brain quota.
-- **Rules**:
-  1. Split >6 files or large PR reviews upfront into 2–4 subtasks via ONE `ligong batch --cwd <repo> --tasks-file <file>`.
-  2. For a single focused task, run `ligong run --cwd <repo> --worktree-name <slug> "<spec>"` in background (`WaitMsBeforeAsync=500`).
-  3. NEVER use `schedule` timers or polling loops — let OS background-task completion wake you ONCE.
-  4. Use `--read-only` for reviews. Pass `--output-dir` for a persistent report outside the project.
-  5. After manual edits or an interrupted task, use `ligong review <task_id>` and inspect the new diff before merging.
+- **Plan → Route → Verify → Escalate** (judge by cognitive tier, context volume & rework risk — never by rigid line counts):
+  - **Architect (Brain — keep)**: ambiguous requirements, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk core logic, final diff review, high-risk live/external ops, and quick inline actions where worker cold-start overhead isn't worth it.
+  - **Scouter (`ligong --read-only` — offload heavy context)**: cross-repo/multi-branch version & diff audits, codebase/PR/config reviews, large log/metric digging — digest noisy context in isolation and return compact conclusions.
+  - **Editor / Builder (`ligong run` / `ligong batch` — offload clear execution)**: once Brain defines the spec & acceptance checks, delegate implementation, refactoring, tests, verification/repro scripts, and report/doc drafting (`--no-worktree` for non-git dirs) instead of spawning built-in subagents.
+- **Run**: Single → `run_command(WaitMsBeforeAsync=500)` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+- **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
+- **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line copying `offload_hint` verbatim from JSON + concrete list of modules/files/artifacts & Brain review status + `[trace](file://<progress_file>)`.
 ```
 
 </details>
@@ -449,6 +373,7 @@ ligong stats --stats-file /path/to/stats.jsonl
 | `LIGONG_RUNS_DIR` | `~/.cache/ligong/runs` | 每次运行的实时进度 `progress.md` / `events.jsonl` / `meta.json` / `result.json` 落盘目录 |
 | `LIGONG_TRACE` | `1` | 设为 `0` 不在进度和事件中保留提示词、工具参数及中间文本。最终结果、文件差异、stderr 和错误仍可能包含敏感内容，分享前请检查。 |
 | `LIGONG_QUIET` | `0` | 设为 `1` 可全局关闭 `stderr` 实时进度心跳（等价于 `-q` / `--quiet`） |
+| `LIGONG_DISABLE_BRAIN_CONTEXT` | `0` | 设为 `1` 关闭 Antigravity 本轮转录读取，`offload_hint` 回退为单任务估算口径 |
 
 ---
 
@@ -480,11 +405,13 @@ ligong-qoder-mcp/
 │   ├── stats.py             # 令牌估算、账本持久化、工作量汇总与仪表盘
 │   └── git_ops.py           # Worktree 隔离、未跟踪文件 diff 预览、安全合并回滚
 └── tests/
+    ├── test_backends.py     # 多后端适配、异步 MCP 隔离、权限持久化与评分器对抗单测
     ├── test_server.py       # CLI 参数、事件和 MCP 注册
     ├── test_watchdog_and_jobs.py  # 看门狗、优雅停机与后台任务
     ├── test_regressions.py  # 验收、隔离、进程回收与配置回归
     ├── test_setup.py        # 多大脑安装器幂等性与 dry-run 单测
-    ├── test_stats.py        # 令牌估算、账本读写、汇总与大脑转录解析单测
+    ├── test_stats.py        # 令牌估算、整轮节省占比、账本读写与大脑转录解析单测
+    ├── test_live_brain_tokens.py  # 主模型计费对照脚本与精简 JSON 兼容单测
     └── test_git_ops.py      # 真实临时 Git 仓库异步集成测试（含冲突回滚）
 ```
 
