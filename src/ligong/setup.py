@@ -30,12 +30,14 @@ LIGONG_MCP_END = "# LIGONG_MCP_END"
 SUPPORTED_BRAINS = ("antigravity", "codex", "claude")
 
 ANTIGRAVITY_GEMINI_RULE = """\
-## Ligong (`ligong` CLI) — MANDATORY Pre-Action Gate
+## Ligong (`ligong` CLI) — Architect / Worker Orchestration
 
-- **STOP BEFORE ACTING**: Before calling `edit_file` / `write_file` (>15 lines or ≥2 files), spawning any built-in subagent, or running >2 exploration/diff/log commands, ask: *"Does this step require Brain-level intelligence?"*
-  - **NO (low/medium intelligence)** → **MUST delegate to `ligong`** (burns Qoder quota, saves Brain quota): multi-repo/branch version & diff checks, codebase/PR/config audits, log/metric digging (`--read-only`), well-scoped coding/refactoring/tests/verification scripts, report/doc drafting (`--no-worktree` for non-git dirs). Even during debugging/testing, offload ALL mechanical evidence-gathering & scripting to `ligong`; keep only root-cause reasoning & final decisions on Brain.
-  - **YES (Brain only)** → architecture/root-cause reasoning, final diff sign-off, pure Q&A, high-risk live ops, or trivial 1–2 command instant lookups / ≤15-line single-file edits.
-- **Run**: Single task → `run_command(WaitMsBeforeAsync=500)` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `--backend codex` only for cross-model review; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Multi-part (>6 files / multi-repo) → `ligong batch --cwd <dir> --tasks-file <file>`. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`). On stall, read `progress_file` and run `resume_hint` once.
+- **Plan → Route → Verify → Escalate** (judge by cognitive tier, context volume & rework risk — never by rigid line counts):
+  - **Architect (Brain — keep)**: ambiguous requirements, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk core logic, final diff review, high-risk live/external ops, and quick inline actions where worker cold-start overhead isn't worth it.
+  - **Scouter (`ligong --read-only` — offload heavy context)**: cross-repo/multi-branch version & diff audits, codebase/PR/config reviews, large log/metric digging — digest noisy context in isolation and return compact conclusions.
+  - **Editor / Builder (`ligong run` / `ligong batch` — offload clear execution)**: once Brain defines the spec & acceptance checks, delegate implementation, refactoring, tests, verification/repro scripts, and report/doc drafting (`--no-worktree` for non-git dirs) instead of spawning built-in subagents.
+- **Run**: Single → `run_command(WaitMsBeforeAsync=500)` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `--backend codex` only for cross-model review; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+- **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
 - **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line:
   `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 本轮省 ~38.1k tok (~62%)` — <具体列出 Ligong 负责的模块/文件/产物与大脑复核结论，20–50字> · [trace](file://<progress_file>) ``
   (icons: `🛠️` 编码 / `🔍` 审查 / `📊` 分析 / `⚡` 并发; copy `offload_hint` verbatim from JSON, omit token segment if absent; omit footer completely when unused).
@@ -44,39 +46,39 @@ ANTIGRAVITY_GEMINI_RULE = """\
 ANTIGRAVITY_SKILL = """\
 ---
 name: qoder-worker
-description: Delegate coding, refactoring, testing, PR reviews, log/data analysis, report merging, and repetitive mechanical tasks to the local qodercli worker via the zero-polling `ligong` CLI instead of burning Brain quota.
+description: Architect/Worker delegation via `ligong` CLI — offload bounded execution (Editor) and heavy read-only context digestion (Scouter) to local `qodercli` while keeping high-tier reasoning on Brain.
 ---
 
 # qoder-worker
 
-Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` + `max` reasoning) without burning primary Brain quota.
+Use an **Architect (Brain) + Scouter/Editor (Ligong)** workflow to save primary Brain quota without sacrificing quality or triggering rework.
 
-## When to use (route by intelligence demand)
-- Default to `ligong` for **any low-to-medium intelligence work**: multi-repo/branch version & diff comparisons, codebase/PR/config audits, log/metric digging (`--read-only`), well-scoped coding/refactoring/tests/scripts (>15 lines or ≥2 files), report drafting/merging, doc updates, and repetitive tasks (`--no-worktree` for non-git dirs).
-- During complex debugging/testing, offload all mechanical evidence-gathering (log scanning, diff tables, verification scripts) to `ligong`; keep only high-intelligence reasoning and final decisions on Brain.
-- Any task where you would otherwise spawn a built-in subagent — use `ligong` instead to save Brain quota!
+## Routing principles (Plan → Route → Verify → Escalate)
+- **Keep on Brain (Architect)**: ambiguous specs, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk logic, final diff review, high-risk live ops, and fast inline actions where worker startup overhead outweighs benefit.
+- **Delegate as Scouter (`--read-only`)**: high-volume read-only investigation — multi-repo/branch version & diff audits, PR/codebase/config reviews, large log/metric analysis — so noisy context stays out of Brain's window.
+- **Delegate as Editor (`ligong run` / `ligong batch`)**: bounded implementation, refactoring, unit/integration tests, verification scripts, and report/doc drafting once the approach and acceptance criteria are clear. Prefer `ligong` over built-in subagents.
 
 ## How to delegate
-1. Single focused task — run in background via `run_command` with `WaitMsBeforeAsync=500`:
-   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` for reviews, `--no-worktree` for direct writes; use `ligong start` + `ligong wait <task_id>` for extra-long detached jobs)
-2. Multi-part / >6 files / large PR — write a tasks JSON, then run ONE `ligong batch --cwd <dir> --tasks-file <file>`.
-3. Review the returned `git_diff` / output (or `progress_file` on interruption), then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+1. Single bounded task — run in background via `run_command` (`WaitMsBeforeAsync=500`):
+   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (pin exact target files + 1–2 reference files + verification command; use `--read-only` for scouting/reviews, `--no-worktree` for non-git dirs, `ligong start` + `ligong wait <task_id>` for extra-long detached jobs).
+2. Parallel / multi-module work — write a tasks JSON, then run ONE `ligong batch --cwd <dir> --tasks-file <file>`.
+3. Verify `git_diff` / output, then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
 
-## Rules
-- Handle directly ONLY for high-intelligence reasoning/decisions, pure Q&A, or trivial 1–2 command instant lookups / tiny single-file edits (≤15 lines).
-- NEVER pass a short `--timeout` — Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling) so active heavy tasks finish cleanly.
-- NEVER use `schedule` timers or poll — wait for the OS process-exit wakeup.
-- NEVER debug `ligong` / `qodercli`.
+## Guardrails & Escalation
+- NEVER pass a short `--timeout` (activity watchdog: 300s idle / 3600s max); NEVER use polling/timers; NEVER delegate heavy multi-minute native builds.
+- **Stall Escalation**: on stall/timeout inspect `progress_file` and run `resume_hint` at most once; if `turns_completed == 0` or the worker drifts/fails after 1 retry, take over on Brain immediately.
 - ONLY when `ligong` was used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
 
 CODEX_AGENTS_RULE = """\
-## Ligong (`ligong` CLI) — MANDATORY Pre-Action Gate
+## Ligong (`ligong` CLI) — Architect / Worker Orchestration
 
-- **STOP BEFORE ACTING**: Before editing >15 lines / ≥2 files, spawning Codex subagents, or running >2 exploration/diff/log commands, ask: *"Does this step require Brain-level intelligence?"*
-  - **NO (low/medium intelligence)** → **MUST delegate to `ligong`** (default `qoder` backend, never `--backend codex` unless explicitly requested): multi-repo/branch version & diff checks, codebase/PR/config audits, log/metric digging (`--read-only`), well-scoped coding/refactoring/tests/scripts, report/doc drafting (`--no-worktree` for non-git dirs). During debugging/testing, offload ALL mechanical legwork to `ligong`; keep only root-cause reasoning & final decisions on Brain.
-  - **YES (Brain only)** → architecture/root-cause reasoning, final sign-off, pure Q&A, high-risk live ops, or trivial 1–2 command instant lookups / ≤15-line single-file edits.
-- **Run**: Single → `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. MCP fallback: `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`. NEVER pass short `--timeout`; never delegate heavy native builds; on stall read `progress_file` and run `resume_hint` once.
+- **Plan → Route → Verify → Escalate** (judge by cognitive tier, context volume & rework risk — never by rigid line counts):
+  - **Architect (Brain — keep)**: ambiguous requirements, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk core logic, final diff review, high-risk live ops, and quick inline actions where worker cold-start overhead isn't worth it.
+  - **Scouter (`ligong --read-only` — offload heavy context)**: cross-repo/multi-branch version & diff audits, codebase/PR/config reviews, large log/metric digging — digest noisy context in isolation and return compact conclusions.
+  - **Editor / Builder (`ligong run` / `ligong batch` — offload clear execution)**: once Brain defines the spec & acceptance checks, delegate implementation, refactoring, tests, verification scripts, and report/doc drafting (`--no-worktree` for non-git dirs) using default `qoder` backend (never `--backend codex` unless explicitly requested) instead of spawning Codex subagents.
+- **Run**: Single → `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. MCP fallback: `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`. NEVER pass short `--timeout`; never delegate heavy native builds.
+- **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
 - **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line:
   `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 本轮省 ~38.1k tok (~62%)` — <具体列出 Ligong 负责的模块/文件/产物与大脑复核结论，20–50字> · [trace](file://<progress_file>) ``
   (icons: `🛠️` 编码 / `🔍` 审查 / `📊` 分析 / `⚡` 并发; copy `offload_hint` verbatim from JSON, omit token segment if absent; omit footer completely when unused).
@@ -85,47 +87,40 @@ CODEX_AGENTS_RULE = """\
 CODEX_SKILL = """\
 ---
 name: qoder-worker
-description: Delegate coding, refactoring, testing, PR reviews, log/data analysis, report merging, and repetitive mechanical tasks to the local qodercli worker via `ligong` CLI instead of spawning Codex subagents.
+description: Architect/Worker delegation via `ligong` CLI — offload bounded execution (Editor) and heavy read-only context digestion (Scouter) to local `qodercli` instead of spawning Codex subagents.
 ---
 
 # qoder-worker
 
-Hand off heavy or mechanical tasks to the local `qodercli` worker (`Qwen4-Max` + `max` reasoning) instead of burning Codex quota with built-in subagents.
+Use an **Architect (Codex Brain) + Scouter/Editor (Ligong / Qoder)** workflow to save Codex quota without sacrificing quality or triggering rework.
 
-## When to use (route by intelligence demand)
-- Default to `ligong` for **any low-to-medium intelligence work**: multi-repo/branch version & diff comparisons, codebase/PR/config audits, log/metric digging (`--read-only`), well-scoped coding/refactoring/tests/scripts (>15 lines or ≥2 files), report drafting/merging, doc updates, and repetitive tasks (`--no-worktree` for non-git dirs).
-- During complex debugging/testing, offload all mechanical evidence-gathering (log scanning, diff tables, verification scripts) to `ligong`; keep only high-intelligence reasoning and final decisions on Brain.
-- Any parallelizable subtask where you would otherwise spawn Codex subagents — prefer `ligong batch`!
+## Routing principles (Plan → Route → Verify → Escalate)
+- **Keep on Brain (Architect)**: ambiguous specs, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk logic, final diff review, high-risk live ops, and fast inline actions where worker startup overhead outweighs benefit.
+- **Delegate as Scouter (`--read-only`)**: high-volume read-only investigation — multi-repo/branch version & diff audits, PR/codebase/config reviews, large log/metric analysis.
+- **Delegate as Editor (`ligong run` / `ligong batch`)**: bounded implementation, refactoring, tests, verification scripts, and report/doc drafting once the approach and acceptance criteria are clear. Prefer `ligong` over Codex built-in subagents (keep default `qoder` backend).
 
 ## How to delegate
-1. Single focused task:
-   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for reviews, `--no-worktree` for direct writes)
-2. Long/heavy task that must survive shell timeouts — use detached persistent mode:
-   `ligong start --cwd <dir> ... "<spec>"` then `ligong wait <task_id>` (or `ligong status <task_id>`)
-3. Multi-part / >6 files / large PR — write a tasks JSON, then run ONE:
+1. Single bounded task:
+   `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (use `--read-only` for scouting/reviews, `--no-worktree` for non-git dirs, `ligong start` + `ligong wait <task_id>` for extra-long detached jobs).
+2. Parallel / multi-module work:
    `ligong batch --cwd <dir> --tasks-file <file>`
-4. Review the returned `git_diff` / output (or `progress_file`), then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+3. Review returned `git_diff` / output, then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
 
 ## MCP fallback
 If the shell sandbox blocks network/worktree access and `ligong` MCP tools are available, use `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
 
-## Rules
-- Handle directly ONLY for high-intelligence reasoning/decisions, pure Q&A, or trivial 1–2 command instant lookups / tiny single-file edits (≤15 lines).
-- NEVER pass a short `--timeout` — Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling) so active heavy tasks are not killed mid-work.
-- NEVER debug `ligong` / `qodercli` (`PONG` probes or logs); on stall/timeout inspect `progress_file` and run `resume_hint` once, or handle directly if `turns_completed == 0`.
+## Guardrails & Escalation
+- NEVER pass a short `--timeout` (activity watchdog: 300s idle / 3600s max); NEVER delegate heavy multi-minute native builds.
+- **Stall Escalation**: on stall/timeout inspect `progress_file` and run `resume_hint` at most once; if `turns_completed == 0` or the worker drifts/fails after 1 retry, take over on Brain immediately.
 - ONLY when `ligong` was used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
 
 CLAUDE_RULE = """\
 ## Ligong (Qoder Worker) Delegation
 
-- **Route by intelligence demand**: keep high-intelligence architecture/root-cause reasoning, final sign-off, pure Q&A, and trivial 1–2 command lookups / tiny single-file edits (≤15 lines) on Brain; **default to `ligong` CLI (`Qwen4-Max` + `max` reasoning)** for all low-to-medium intelligence work — multi-repo/branch version & diff checks, codebase/PR/config audits, log/metric digging (`--read-only`), well-scoped coding/refactoring/tests/scripts (>15 lines or ≥2 files), report merging, doc updates, and repetitive ops (`--no-worktree` for non-git directories). During debugging/testing, offload mechanical evidence-gathering to `ligong`.
-- **Prefer `ligong` over built-in subagents** when parallelizing or offloading heavy/mechanical tasks to save Claude quota (default backend is `qoder`; pass `--backend codex` when you want a cross-model review or second opinion).
-- **NEVER pass a short `--timeout`**: Ligong uses an activity-based idle watchdog (`300s` idle, `3600s` ceiling); for extra-long detached jobs use `ligong start` + `ligong wait <task_id>`.
-- **Parallelize** >6 files or large PRs upfront via ONE `ligong batch --cwd <dir> --tasks-file <file>`.
-- **Single focused task**: `ligong run --cwd <dir> --worktree-name <slug> "<spec>"`.
-- **MCP fallback**: if the shell sandbox blocks worktree/network access and `ligong` MCP tools are available, use `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`.
-- Review the returned `git_diff` / output (or `progress_file`), then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+- **Architect / Worker orchestration (Plan → Route → Verify → Escalate)**: judge by cognitive tier, context volume & rework risk rather than rigid line counts. Keep ambiguous design, complex root-cause reasoning, subtle/high-rework-risk logic, final review, high-risk live ops, and fast inline actions on Brain; delegate **Scouter** work (`--read-only`: multi-repo/branch diff audits, PR/config reviews, large log digging) and well-specified **Editor** work (`ligong run` / `ligong batch`: implementation, refactoring, tests, scripts, reports; `--no-worktree` for non-git dirs) to `ligong` CLI (`Qwen4-Max` + `max`).
+- **Prefer `ligong` over built-in subagents** when parallelizing or offloading heavy/bounded tasks (default backend is `qoder`; pass `--backend codex` only for cross-model review).
+- **Guardrails & Escalation**: NEVER pass a short `--timeout` (300s idle / 3600s ceiling); use `ligong start` + `ligong wait <task_id>` for extra-long detached jobs; MCP fallback: `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`; land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`). If a worker stalls (`turns_completed == 0`) or fails after 1 `resume_hint` retry, escalate back to Brain immediately.
 - **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
 
