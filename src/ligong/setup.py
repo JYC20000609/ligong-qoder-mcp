@@ -49,7 +49,7 @@ ANTIGRAVITY_GEMINI_RULE = """\
   7. **Land cleanly**: review `git_diff` / output, then `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
   8. **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your final reply with a horizontal divider (`---`) followed by a compact badge line using the task-type icon (`🛠️` 编码 / coding, `🔍` 审查 / review, `📊` 分析 / report, `⚡` 并发 / batch), the verbatim `offload_hint` from Ligong's JSON output (`usage.offload_hint` or batch top-level `offload_hint`; omit token segment if absent, never fabricate numbers), a concrete summary of what Ligong produced (naming key modules/files/artifacts and Brain review status, ~20–50 chars, not overly terse), and clickable link(s) to `progress_file`, e.g.:
      `---`
-     `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 省 ~38.1k tok (~85%)` — 编写单元测试、实现观察器脚本、核对台架日志证据并起草验证报告，大脑已逐项复核 · [trace](file://<progress_file>) ``
+     `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 本轮省 ~38.1k tok (~62%)` — 编写单元测试、实现观察器脚本、核对台架日志证据并起草验证报告，大脑已逐项复核 · [trace](file://<progress_file>) ``
      Omit this footer completely when `ligong` was not used.
 """
 
@@ -101,7 +101,7 @@ CODEX_AGENTS_RULE = """\
 - **Never waste turns debugging** `ligong` / `qodercli` (`PONG` probes or logs); on stall/timeout inspect `progress_file` / `partial_text` and run `resume_hint` once (it automatically avoids broken `-r` on mid-tool interrupts), or handle directly if `turns_completed == 0`.
 - **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your final reply with a horizontal divider (`---`) followed by a compact badge line using the task-type icon (`🛠️` 编码 / coding, `🔍` 审查 / review, `📊` 分析 / report, `⚡` 并发 / batch), the verbatim `offload_hint` from Ligong's JSON output (`usage.offload_hint` or batch top-level `offload_hint`; omit token segment if absent, never fabricate numbers), a concrete summary of what Ligong produced (naming key modules/files/artifacts and Brain review status, ~20–50 chars, not overly terse), and clickable link(s) to `progress_file`, e.g.:
   `---`
-  `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 省 ~38.1k tok (~85%)` — 编写单元测试、实现观察器脚本、核对台架日志证据并起草验证报告，大脑已逐项复核 · [trace](file://<progress_file>) ``
+  `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 本轮省 ~38.1k tok (~62%)` — 编写单元测试、实现观察器脚本、核对台架日志证据并起草验证报告，大脑已逐项复核 · [trace](file://<progress_file>) ``
   Omit this footer completely when `ligong` was not used.
 """
 

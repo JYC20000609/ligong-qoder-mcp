@@ -59,6 +59,7 @@ from .stats import (
     format_offload_summary,
     format_stats_report,
     load_stats,
+    read_antigravity_turn_tokens,
     summarize_brain_transcripts,
     summarize_codex_sessions,
     summarize_ligong_stats,
@@ -641,7 +642,10 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
         "results": formatted,
     }
     batch_offload = format_offload_summary(
-        total_worker_est, total_boundary_est, source="batch_aggregate"
+        total_worker_est,
+        total_boundary_est,
+        source="batch_aggregate",
+        brain_turn_tokens=read_antigravity_turn_tokens(),
     )
     if batch_offload:
         batch_payload["offload_hint"] = batch_offload["offload_hint"]

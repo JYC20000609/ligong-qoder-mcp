@@ -345,20 +345,42 @@ class TestCliStatsParser(unittest.TestCase):
 
 class TestOffloadSummary(unittest.TestCase):
     def test_context_ratio_and_reported_offload_hints(self) -> None:
-        from ligong.stats import compute_offload_summary, format_offload_summary
+        import json
+        from unittest import mock
+
+        from ligong.stats import (
+            compute_offload_summary,
+            format_offload_summary,
+            read_antigravity_turn_tokens,
+        )
         from ligong.tasks import TaskRecord
 
+        # Standalone (no brain_turn_tokens) explicitly labels single-task compression
         qoder_offload = compute_offload_summary(
             context_usage_ratio=0.30,
             estimated_prompt_tokens=600,
             estimated_output_tokens=400,
             diff_tokens=200,
         )
+        self.assertEqual(qoder_offload["offload_scope"], "task")
         self.assertEqual(qoder_offload["offload_source"], "context_ratio")
         self.assertEqual(qoder_offload["worker_tokens_est"], 38400)
         self.assertEqual(qoder_offload["estimated_saved_tokens"], 37200)
         self.assertEqual(qoder_offload["estimated_saving_pct"], 97)
-        self.assertEqual(qoder_offload["offload_hint"], "省 ~37.2k tok (~97%)")
+        self.assertEqual(qoder_offload["offload_hint"], "单任务省 ~37.2k tok (~97%)")
+
+        # Whole-turn mode (with brain_turn_tokens) computes saved / (brain_turn_tokens + saved)
+        turn_offload = compute_offload_summary(
+            context_usage_ratio=0.25,  # 32,000 worker tokens
+            estimated_prompt_tokens=1000,
+            estimated_output_tokens=1000,
+            diff_tokens=0,  # saved = 30,000
+            brain_turn_tokens=50000,  # 30,000 / (50,000 + 30,000) = 37.5% -> 38%
+        )
+        self.assertEqual(turn_offload["offload_scope"], "turn")
+        self.assertEqual(turn_offload["brain_turn_tokens"], 50000)
+        self.assertEqual(turn_offload["estimated_saving_pct"], 38)
+        self.assertEqual(turn_offload["offload_hint"], "本轮省 ~30.0k tok (~38%)")
 
         codex_offload = compute_offload_summary(
             reported_input_tokens=40000,
@@ -368,7 +390,7 @@ class TestOffloadSummary(unittest.TestCase):
             diff_tokens=2000,
         )
         self.assertEqual(codex_offload["offload_source"], "reported")
-        self.assertEqual(codex_offload["offload_hint"], "省 ~38.0k tok (~90%)")
+        self.assertEqual(codex_offload["offload_hint"], "单任务省 ~38.0k tok (~90%)")
 
         # Tiny tasks and zero usage omit offload_hint cleanly
         self.assertEqual(compute_offload_summary(), {})
@@ -378,14 +400,51 @@ class TestOffloadSummary(unittest.TestCase):
         low_comp = format_offload_summary(2000, 1950)
         self.assertEqual(low_comp["offload_hint"], "分担 ~2.0k tok")
 
-        # TaskRecord.to_full_dict includes usage.offload_hint when context_usage_ratio > 0
-        rec = TaskRecord("q-off", "implement feature", "/r", "/r", context_usage_ratio=0.25)
-        full = rec.to_full_dict()
-        self.assertIn("offload_hint", full["usage"])
-        self.assertIn("省 ~", full["usage"]["offload_hint"])
+        # read_antigravity_turn_tokens sums ONLY PLANNER_RESPONSE steps after the last USER_EXPLICIT input
+        with tempfile.TemporaryDirectory() as d:
+            app_dir = Path(d)
+            conv_id = "conv-test-123"
+            tpath = app_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+            tpath.parent.mkdir(parents=True)
+            rows = [
+                {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "old question"},
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 99999, "cache_read_tokens": 0, "output_tokens": 500},
+                {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "current question"},
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 2000, "cache_read_tokens": 300000, "output_tokens": 500},
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 3000, "cache_read_tokens": 302500, "output_tokens": 500},
+            ]
+            tpath.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
-        rec_empty = TaskRecord("q-empty", "hi", "/r", "/r")
-        self.assertNotIn("offload_hint", rec_empty.to_full_dict()["usage"])
+            self.assertEqual(
+                read_antigravity_turn_tokens(conversation_id=conv_id, app_data_dir=app_dir),
+                6000,
+            )
+
+            # TaskRecord.to_full_dict uses Antigravity env vars to compute whole-turn percentage
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "ANTIGRAVITY_CONVERSATION_ID": conv_id,
+                    "ANTIGRAVITY_APP_DATA_DIR": str(app_dir),
+                },
+                clear=False,
+            ):
+                os.environ.pop("LIGONG_DISABLE_BRAIN_CONTEXT", None)
+                rec = TaskRecord(
+                    "q-off",
+                    "implement feature",
+                    "/r",
+                    "/r",
+                    status="completed",
+                    context_usage_ratio=0.25,
+                )
+                full = rec.to_full_dict()
+                self.assertEqual(full["usage"]["offload_scope"], "turn")
+                self.assertEqual(full["usage"]["brain_turn_tokens"], 6000)
+                self.assertIn("本轮省 ~", full["usage"]["offload_hint"])
+
+                rec_empty = TaskRecord("q-empty", "hi", "/r", "/r", status="completed")
+                self.assertNotIn("offload_hint", rec_empty.to_full_dict()["usage"])
 
 
 if __name__ == "__main__":

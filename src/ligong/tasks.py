@@ -12,7 +12,11 @@ from typing import Any
 from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, DEFAULT_MAX_RUNTIME_SECONDS
 from .jobs import append_job_event, atomic_write_json, task_icon
 from .processes import process_token
-from .stats import compute_offload_summary, estimate_tokens
+from .stats import (
+    compute_offload_summary,
+    estimate_tokens,
+    read_antigravity_turn_tokens,
+)
 
 
 @dataclass
@@ -71,6 +75,8 @@ class TaskRecord:
     backend: str = "qoder"
     permission_mode: str = "bypass_permissions"
     _active_tool_ids: set[str] = field(default_factory=set, repr=False)
+    _brain_turn_tokens: int | None = field(default=None, repr=False)
+    _brain_turn_checked: bool = field(default=False, repr=False)
 
     def accumulated_partial_text(self, max_chars: int = 6000) -> str:
         if self.progress_notes:
@@ -174,6 +180,9 @@ class TaskRecord:
             "estimated_prompt_tokens": est_prompt,
             "estimated_output_tokens": est_output,
         }
+        if self.status != "running" and not self._brain_turn_checked:
+            self._brain_turn_tokens = read_antigravity_turn_tokens()
+            self._brain_turn_checked = True
         offload = compute_offload_summary(
             reported_input_tokens=self.reported_input_tokens,
             reported_output_tokens=self.reported_output_tokens,
@@ -181,6 +190,7 @@ class TaskRecord:
             estimated_prompt_tokens=est_prompt,
             estimated_output_tokens=est_output,
             diff_tokens=estimate_tokens(self.git_diff),
+            brain_turn_tokens=self._brain_turn_tokens,
         )
         if offload:
             usage.update(offload)

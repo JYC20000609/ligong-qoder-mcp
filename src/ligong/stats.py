@@ -55,21 +55,100 @@ def format_token_short(count: int) -> str:
     return str(max(0, int(count)))
 
 
+def read_antigravity_turn_tokens(
+    *,
+    conversation_id: str | None = None,
+    app_data_dir: Path | None = None,
+) -> int | None:
+    """Read fresh (non-cached input + output) Brain tokens spent in the current Antigravity user turn.
+
+    Uses `ANTIGRAVITY_CONVERSATION_ID` and `ANTIGRAVITY_APP_DATA_DIR` set by Antigravity so concurrent
+    windows never cross-talk. Returns `None` outside Antigravity or if transcript is unavailable.
+    """
+    if os.environ.get("LIGONG_DISABLE_BRAIN_CONTEXT") == "1":
+        return None
+    conv_id = (
+        conversation_id
+        if conversation_id is not None
+        else os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    )
+    if not conv_id:
+        return None
+    base_dir = app_data_dir
+    if base_dir is None:
+        env_app = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
+        base_dir = Path(env_app).expanduser() if env_app else Path.home() / ".gemini" / "antigravity"
+    transcript = base_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript.is_file():
+        return None
+
+    turn_tokens = 0
+    try:
+        with transcript.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("source") == "USER_EXPLICIT" and obj.get("type") == "USER_INPUT":
+                    turn_tokens = 0
+                elif obj.get("type") == "PLANNER_RESPONSE":
+                    inp = obj.get("input_tokens")
+                    out = obj.get("output_tokens")
+                    if isinstance(inp, int) and not isinstance(inp, bool) and inp > 0:
+                        turn_tokens += inp
+                    if isinstance(out, int) and not isinstance(out, bool) and out > 0:
+                        turn_tokens += out
+    except OSError:
+        return None
+    return turn_tokens if turn_tokens > 0 else None
+
+
 def format_offload_summary(
     worker_tokens: int,
     boundary_tokens: int,
     *,
     source: str = "reported",
+    brain_turn_tokens: int | None = None,
 ) -> dict[str, Any]:
-    """Build deterministic offload estimate + human-readable badge hint from worker vs boundary tokens."""
+    """Build deterministic offload estimate + human-readable badge hint.
+
+    When `brain_turn_tokens` is provided (e.g. from the active Antigravity user turn), computes
+    the whole-question saving ratio `saved / (brain_turn_tokens + saved)` labeled `本轮省 ...`.
+    Otherwise computes the single-task compression ratio explicitly labeled `单任务省 ...`.
+    """
     worker_tokens = max(0, int(worker_tokens))
     boundary_tokens = max(0, int(boundary_tokens))
     if worker_tokens < 500:
         return {}
     saved_tokens = max(0, worker_tokens - boundary_tokens)
+
+    if brain_turn_tokens is not None and brain_turn_tokens > 0:
+        turn_total = brain_turn_tokens + saved_tokens
+        saving_pct = round(saved_tokens / turn_total * 100) if turn_total > 0 else 0
+        if saved_tokens >= 500 and saving_pct >= 1:
+            hint = f"本轮省 ~{format_token_short(saved_tokens)} tok (~{saving_pct}%)"
+        else:
+            hint = f"本轮分担 ~{format_token_short(worker_tokens)} tok"
+        return {
+            "worker_tokens_est": worker_tokens,
+            "boundary_tokens_est": boundary_tokens,
+            "brain_turn_tokens": int(brain_turn_tokens),
+            "estimated_saved_tokens": saved_tokens,
+            "estimated_saving_pct": saving_pct,
+            "offload_scope": "turn",
+            "offload_source": source,
+            "offload_hint": hint,
+        }
+
     saving_pct = round(saved_tokens / worker_tokens * 100) if worker_tokens > 0 else 0
     if saved_tokens >= 500 and saving_pct >= 10:
-        hint = f"省 ~{format_token_short(saved_tokens)} tok (~{saving_pct}%)"
+        hint = f"单任务省 ~{format_token_short(saved_tokens)} tok (~{saving_pct}%)"
     else:
         hint = f"分担 ~{format_token_short(worker_tokens)} tok"
     return {
@@ -77,6 +156,7 @@ def format_offload_summary(
         "boundary_tokens_est": boundary_tokens,
         "estimated_saved_tokens": saved_tokens,
         "estimated_saving_pct": saving_pct,
+        "offload_scope": "task",
         "offload_source": source,
         "offload_hint": hint,
     }
@@ -90,6 +170,7 @@ def compute_offload_summary(
     estimated_prompt_tokens: int = 0,
     estimated_output_tokens: int = 0,
     diff_tokens: int = 0,
+    brain_turn_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Estimate worker-absorbed tokens vs boundary tokens exchanged with the Brain."""
     reported_total = max(0, int(reported_input_tokens)) + max(0, int(reported_output_tokens))
@@ -106,7 +187,12 @@ def compute_offload_summary(
         + max(0, int(estimated_output_tokens))
         + max(0, int(diff_tokens))
     )
-    return format_offload_summary(worker_tokens, boundary_tokens, source=source)
+    return format_offload_summary(
+        worker_tokens,
+        boundary_tokens,
+        source=source,
+        brain_turn_tokens=brain_turn_tokens,
+    )
 
 
 def record_task_stats(entry: dict[str, Any], stats_file: Path | None = None) -> None:
