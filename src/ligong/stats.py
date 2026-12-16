@@ -109,6 +109,11 @@ def read_antigravity_turn_tokens(
     return turn_tokens if turn_tokens > 0 else None
 
 
+# Conservative estimate of Brain fresh tokens spent *after* ligong exits
+# (reviewing ligong's output/diff + synthesizing the final reply to the user).
+BRAIN_POST_RETURN_OVERHEAD_TOKENS = 4000
+
+
 def format_offload_summary(
     worker_tokens: int,
     boundary_tokens: int,
@@ -119,8 +124,9 @@ def format_offload_summary(
     """Build deterministic offload estimate + human-readable badge hint.
 
     When `brain_turn_tokens` is provided (e.g. from the active Antigravity user turn), computes
-    the whole-question saving ratio `saved / (brain_turn_tokens + saved)` labeled `本轮省 ...`.
-    Otherwise computes the single-task compression ratio explicitly labeled `单任务省 ...`.
+    the whole-question saving ratio including the Brain's unavoidable post-return ingestion
+    (`boundary_tokens`) and final-reply synthesis (`BRAIN_POST_RETURN_OVERHEAD_TOKENS`), labeled
+    `本轮省 ...`. Otherwise computes the single-task compression ratio labeled `单任务省 ...`.
     """
     worker_tokens = max(0, int(worker_tokens))
     boundary_tokens = max(0, int(boundary_tokens))
@@ -129,7 +135,8 @@ def format_offload_summary(
     saved_tokens = max(0, worker_tokens - boundary_tokens)
 
     if brain_turn_tokens is not None and brain_turn_tokens > 0:
-        turn_total = brain_turn_tokens + saved_tokens
+        brain_turn_full_est = int(brain_turn_tokens) + boundary_tokens + BRAIN_POST_RETURN_OVERHEAD_TOKENS
+        turn_total = brain_turn_full_est + saved_tokens
         saving_pct = round(saved_tokens / turn_total * 100) if turn_total > 0 else 0
         if saved_tokens >= 500 and saving_pct >= 1:
             hint = f"本轮省 ~{format_token_short(saved_tokens)} tok (~{saving_pct}%)"
@@ -139,6 +146,7 @@ def format_offload_summary(
             "worker_tokens_est": worker_tokens,
             "boundary_tokens_est": boundary_tokens,
             "brain_turn_tokens": int(brain_turn_tokens),
+            "brain_turn_est_tokens": brain_turn_full_est,
             "estimated_saved_tokens": saved_tokens,
             "estimated_saving_pct": saving_pct,
             "offload_scope": "turn",

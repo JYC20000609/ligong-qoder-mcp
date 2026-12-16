@@ -369,18 +369,19 @@ class TestOffloadSummary(unittest.TestCase):
         self.assertEqual(qoder_offload["estimated_saving_pct"], 97)
         self.assertEqual(qoder_offload["offload_hint"], "单任务省 ~37.2k tok (~97%)")
 
-        # Whole-turn mode (with brain_turn_tokens) computes saved / (brain_turn_tokens + saved)
+        # Whole-turn mode includes post-return boundary + reply overhead in Brain denominator
         turn_offload = compute_offload_summary(
             context_usage_ratio=0.25,  # 32,000 worker tokens
             estimated_prompt_tokens=1000,
             estimated_output_tokens=1000,
-            diff_tokens=0,  # saved = 30,000
-            brain_turn_tokens=50000,  # 30,000 / (50,000 + 30,000) = 37.5% -> 38%
+            diff_tokens=0,  # boundary = 2,000; saved = 30,000
+            brain_turn_tokens=50000,  # brain_full_est = 50,000 + 2,000 + 4,000 = 56,000 -> 30k / 86k = 35%
         )
         self.assertEqual(turn_offload["offload_scope"], "turn")
         self.assertEqual(turn_offload["brain_turn_tokens"], 50000)
-        self.assertEqual(turn_offload["estimated_saving_pct"], 38)
-        self.assertEqual(turn_offload["offload_hint"], "本轮省 ~30.0k tok (~38%)")
+        self.assertEqual(turn_offload["brain_turn_est_tokens"], 56000)
+        self.assertEqual(turn_offload["estimated_saving_pct"], 35)
+        self.assertEqual(turn_offload["offload_hint"], "本轮省 ~30.0k tok (~35%)")
 
         codex_offload = compute_offload_summary(
             reported_input_tokens=40000,
