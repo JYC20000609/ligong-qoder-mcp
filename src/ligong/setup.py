@@ -133,6 +133,7 @@ CLAUDE_RULE = """\
 
 
 _REVIEW_RULES = """
+- **Global Switch**: run `ligong off` / `ligong on` / `ligong mode` whenever the user asks to pause, resume, or check global Ligong auto-delegation.
 - Use `--read-only` for reviews. For a persistent report, pass `--output-dir` with a dedicated empty directory outside the repository. Sandbox temp files expire.
 - Wait for the current writer before reusing a worktree. After manual edits or an interrupted run, use `ligong review <task_id>` or `review_qoder_worktree` and inspect the refreshed diff before merging.
 - Reserve `ligong stop <task_id> --force` for an unresponsive detached job. A `stopping` response still requires confirmation.
@@ -149,7 +150,7 @@ PAUSED_RULE = """\
 
 - **Global Auto-Delegation is OFF** (`ligong off`): handle coding, code reviews, analysis, and subagents directly on the primary Brain for maximum speed.
 - Do **NOT** automatically invoke `ligong` unless the user explicitly asks to use `ligong` / `qoder` in their prompt.
-- Re-enable anytime with `ligong on`.
+- **Global Switch**: if the user asks to re-enable or check global Ligong auto-delegation, run `ligong on` (or `ligong mode`).
 """
 
 PAUSED_ANTIGRAVITY_SKILL = """\
