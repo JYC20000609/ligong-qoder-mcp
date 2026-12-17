@@ -333,24 +333,26 @@ ligong stats --stats-file /path/to/stats.jsonl
 
 | 大脑 | 安装命令 | 写入内容 | 统计 |
 | :--- | :--- | :--- | :--- |
-| **Antigravity** | `ligong setup antigravity` | `~/.gemini/GEMINI.md`（零轮询 CLI 规则，无需重复挂 MCP）+ `~/.gemini/config/skills/qoder-worker/SKILL.md` | `ligong stats --brain antigravity` |
+| **Antigravity** | `ligong setup antigravity`<br/>`ligong setup antigravity --no-hooks` | `~/.gemini/GEMINI.md`（Phase 0 默认委派规则）+ `~/.gemini/config/skills/qoder-worker/SKILL.md` + `~/.gemini/config/plugins/ligong-orchestrator/`（`hooks.json` 运行时拦截内置子代理 & 防长会话失忆提醒） | `ligong stats --brain antigravity` |
 | **VS Code Codex / Codex CLI** | `ligong setup codex`<br/>`ligong setup codex --with-mcp` | `~/.codex/AGENTS.md` + `~/.codex/skills/qoder-worker/SKILL.md`（`--with-mcp` 额外写入 `~/.codex/config.toml`） | `ligong stats --brain codex` |
 | **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
 
 <details>
-<summary>📝 查看 <code>ligong setup antigravity</code> 写入的 Architect / Worker 编排规则</summary>
+<summary>📝 查看 <code>ligong setup antigravity</code> 写入的 Phase 0 编排规则与运行时 Hook</summary>
 
 ```markdown
-## Ligong (`ligong` CLI) — Architect / Worker Orchestration
+## Ligong (`ligong` CLI) — Default-Delegate Orchestration
 
-- **Plan → Route → Verify → Escalate** (judge by cognitive tier, context volume & rework risk — never by rigid line counts):
-  - **Architect (Brain — keep)**: ambiguous requirements, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk core logic, final diff review, high-risk live/external ops, and quick inline actions where worker cold-start overhead isn't worth it.
-  - **Scouter (`ligong --read-only` — offload heavy context)**: cross-repo/multi-branch version & diff audits, codebase/PR/config reviews, large log/metric digging — digest noisy context in isolation and return compact conclusions.
-  - **Editor / Builder (`ligong run` / `ligong batch` — offload clear execution)**: once Brain defines the spec & acceptance checks, delegate implementation, refactoring, tests, verification/repro scripts, and report/doc drafting (`--no-worktree` for non-git dirs) instead of spawning built-in subagents.
-- **Run**: Single → `run_command(WaitMsBeforeAsync=500)` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
-- **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
-- **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line copying `offload_hint` verbatim from JSON + concrete list of modules/files/artifacts & Brain review status + `[trace](file://<progress_file>)`.
+- **Default Bias: DELEGATE — Phase 0 Intent Gate** (classify every request BEFORE calling tools):
+  1. **Direct (keep on Brain ONLY for these)**: single-file/known-line atomic edits, 1–2 fast lookups, clarifying ambiguous requirements, architecture trade-offs, tight interactive UI tweaks, and high-risk live/remote/browser operations.
+  2. **Scouter (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: cross-module or multi-repo/branch audits, PR/codebase/config reviews, and large log/database/metric analysis (pass `--output-dir <empty_dir>` when writing persistent reports).
+  3. **Builder (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate multi-file implementation, refactoring, unit/integration test & CI/lint fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) — even if Brain already read the files during planning.
+  4. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code exploration, analysis, or implementation — always route to `ligong`.
 ```
+
+同时自动安装原生插件钩子（`~/.gemini/config/plugins/ligong-orchestrator/hooks.json`）：
+- **`PreToolUse` (`ligong-subagent-guard`)**：当主模型试图调用耗费主配额的内置 `invoke_subagent`（`research` / `self`）时自动拦截并引导改用 `ligong`（画图/浏览器代理不受影响）。
+- **`PreInvocation` (`ligong-agent-usage-reminder`)**：长会话（≥40 步未用 `ligong`）首轮自动刷新 Phase-0 门禁；单轮内主模型连续自改 ≥3 个文件或连续执行 ≥5 步本地探索而未调 `ligong` 时，自动注入防抖提醒（小任务零触发、零干扰）。
 
 </details>
 
@@ -375,6 +377,8 @@ ligong stats --stats-file /path/to/stats.jsonl
 | `LIGONG_TRACE` | `1` | 设为 `0` 不在进度和事件中保留提示词、工具参数及中间文本。最终结果、文件差异、stderr 和错误仍可能包含敏感内容，分享前请检查。 |
 | `LIGONG_QUIET` | `0` | 设为 `1` 可全局关闭 `stderr` 实时进度心跳（等价于 `-q` / `--quiet`） |
 | `LIGONG_DISABLE_BRAIN_CONTEXT` | `0` | 设为 `1` 关闭 Antigravity 本轮转录读取，`offload_hint` 回退为单任务估算口径 |
+| `LIGONG_DISABLE_HOOKS` | `0` | 设为 `1` 临时静默所有运行时生命周期钩子（或用 `ligong setup antigravity --no-hooks` 卸载） |
+| `LIGONG_EXCLUDE_PATHS` | 未设置 | 冒号/逗号分隔的路径或目录名列表，匹配的目录自动跳过运行时钩子提醒 |
 
 ---
 
@@ -384,7 +388,7 @@ ligong stats --stats-file /path/to/stats.jsonl
 ligong-qoder-mcp/
 ├── .github/workflows/ci.yml # GitHub Actions CI（Python 3.10 + 3.13 测试、Ruff 与打包检查）
 ├── LICENSE                  # MIT 开源协议
-├── pyproject.toml           # 项目元数据与 ligong / ligong-mcp 入口
+├── pyproject.toml           # 项目元数据与 ligong / ligong-mcp / ligong-hook 入口
 ├── README.md                # 项目文档
 ├── assets/
 │   └── logo.svg             # 矢量项目 Logo
@@ -402,6 +406,7 @@ ligong-qoder-mcp/
 │   ├── processes.py         # 独立任务身份核验和强制停止
 │   ├── events.py            # stream-json 事件解析
 │   ├── tasks.py             # 任务状态、恢复提示与元数据
+│   ├── hooks.py             # 原生生命周期钩子（PreToolUse 内置子代理拦截 + PreInvocation 防抖提醒）
 │   ├── setup.py             # 幂等多大脑安装器 (antigravity / codex / claude)
 │   ├── stats.py             # 令牌估算、账本持久化、工作量汇总与仪表盘
 │   └── git_ops.py           # Worktree 隔离、未跟踪文件 diff 预览、安全合并回滚
@@ -410,6 +415,7 @@ ligong-qoder-mcp/
     ├── test_server.py       # CLI 参数、事件和 MCP 注册
     ├── test_watchdog_and_jobs.py  # 看门狗、优雅停机与后台任务
     ├── test_regressions.py  # 验收、隔离、进程回收与配置回归
+    ├── test_hooks.py        # 生命周期钩子拦截、防抖提醒与路径排除单测
     ├── test_setup.py        # 多大脑安装器幂等性与 dry-run 单测
     ├── test_stats.py        # 令牌估算、整轮节省占比、账本读写与大脑转录解析单测
     ├── test_live_brain_tokens.py  # 主模型计费对照脚本与精简 JSON 兼容单测

@@ -32,6 +32,7 @@ from .config import (
     trace_enabled,
 )
 from .git_ops import merge_worktree_branch, remove_worktree, run_simple_cmd
+from .hooks import run_stdio_hook
 from .jobs import (
     active_jobs,
     atomic_write_json,
@@ -892,12 +893,21 @@ async def _cmd_stats(args: argparse.Namespace) -> int:
 
 async def _cmd_setup(args: argparse.Namespace) -> int:
     try:
-        result = setup_brain(args.brain, with_mcp=args.with_mcp, dry_run=args.dry_run)
+        result = setup_brain(
+            args.brain,
+            with_mcp=args.with_mcp,
+            with_hooks=not getattr(args, "no_hooks", False),
+            dry_run=args.dry_run,
+        )
     except ValueError as exc:
         _print_json({"ok": False, "error": str(exc)})
         return 2
     _print_json(result)
     return 0 if result.get("ok") else 1
+
+
+async def _cmd_hook(_args: argparse.Namespace) -> int:
+    return run_stdio_hook()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1009,9 +1019,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_stop.add_argument("task_id", help="Job task_id to stop.")
     p_stop.add_argument("--force", action="store_true", help="After 5s stop only a verified detached worker and its children (Linux).")
 
-    # internal detached worker entrypoint
+    # internal detached worker / lifecycle hook entrypoints
     p_worker = sub.add_parser("_worker", help=argparse.SUPPRESS)
     p_worker.add_argument("--job-dir", required=True)
+    sub.add_parser("_hook", help=argparse.SUPPRESS)
 
     # ligong batch
     p_batch = sub.add_parser(
@@ -1049,10 +1060,15 @@ def build_parser() -> argparse.ArgumentParser:
     # ligong setup
     p_setup = sub.add_parser(
         "setup",
-        help="Install/refresh the Ligong worker rules for a Brain (antigravity/codex/claude).",
+        help="Install/refresh the Ligong worker rules and runtime hooks for a Brain (antigravity/codex/claude).",
     )
     p_setup.add_argument("brain", choices=["antigravity", "codex", "claude"], help="Target brain to configure.")
     p_setup.add_argument("--with-mcp", action="store_true", help="Also configure the ligong MCP server (codex).")
+    p_setup.add_argument(
+        "--no-hooks",
+        action="store_true",
+        help="Skip installing runtime lifecycle hooks (antigravity).",
+    )
     p_setup.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
 
     # ligong stats
@@ -1070,6 +1086,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
+    raw_argv = argv if argv is not None else sys.argv[1:]
+    if raw_argv == ["_hook"]:
+        raise SystemExit(run_stdio_hook())
     parser = build_parser()
     args = parser.parse_args(argv)
     handlers = {
@@ -1082,6 +1101,7 @@ def main(argv: list[str] | None = None) -> None:
         "prune": _cmd_prune,
         "stop": _cmd_stop,
         "_worker": _cmd_worker,
+        "_hook": _cmd_hook,
         "batch": _cmd_batch,
         "review": _cmd_review,
         "merge": _cmd_merge,

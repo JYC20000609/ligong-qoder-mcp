@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from ligong.setup import (
+    ANTIGRAVITY_PLUGIN_NAME,
     LIGONG_MCP_END,
     LIGONG_MCP_START,
     QODER_WORKER_END,
@@ -94,17 +95,36 @@ class TestSetupBrain(unittest.TestCase):
             home = Path(d)
             res = setup_brain("antigravity", home_dir=home)
             self.assertTrue(res["ok"])
+            self.assertTrue(res["with_hooks"])
             gemini = home / ".gemini" / "GEMINI.md"
             skill = home / ".gemini" / "config" / "skills" / "qoder-worker" / "SKILL.md"
+            plugin_dir = home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+            plugin_json = plugin_dir / "plugin.json"
+            hooks_json = plugin_dir / "hooks.json"
             self.assertTrue(gemini.exists())
             self.assertTrue(skill.exists())
+            self.assertTrue(plugin_json.exists())
+            self.assertTrue(hooks_json.exists())
             content = gemini.read_text(encoding="utf-8")
+            self.assertIn("Phase 0 Intent Gate", content)
             self.assertIn("WaitMsBeforeAsync=500", content)
             self.assertIn("ligong run", content)
             self.assertIn("ligong batch", content)
             self.assertIn("ligong merge", content)
             self.assertIn(QODER_WORKER_START, content)
             self.assertIn("qoder-worker", skill.read_text(encoding="utf-8"))
+
+            import json
+            hooks_data = json.loads(hooks_json.read_text(encoding="utf-8"))
+            self.assertIn("ligong-subagent-guard", hooks_data)
+            self.assertIn("ligong-agent-usage-reminder", hooks_data)
+
+            # --no-hooks removes plugin hooks cleanly
+            res_no_hooks = setup_brain("antigravity", with_hooks=False, home_dir=home)
+            self.assertTrue(res_no_hooks["ok"])
+            self.assertFalse(res_no_hooks["with_hooks"])
+            self.assertFalse(hooks_json.exists())
+            self.assertFalse(plugin_json.exists())
 
     def test_codex_with_mcp(self) -> None:
         with tempfile.TemporaryDirectory() as d:

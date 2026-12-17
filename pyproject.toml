@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 ligong = "ligong.cli:main"
 ligong-mcp = "ligong.server:main"
+ligong-hook = "ligong.hooks:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ligong"]

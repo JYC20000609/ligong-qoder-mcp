@@ -29,13 +29,16 @@ LIGONG_MCP_END = "# LIGONG_MCP_END"
 
 SUPPORTED_BRAINS = ("antigravity", "codex", "claude")
 
-ANTIGRAVITY_GEMINI_RULE = """\
-## Ligong (`ligong` CLI) — Architect / Worker Orchestration
+ANTIGRAVITY_PLUGIN_NAME = "ligong-orchestrator"
 
-- **Plan → Route → Verify → Escalate** (judge by cognitive tier, context volume & rework risk — never by rigid line counts):
-  - **Architect (Brain — keep)**: ambiguous requirements, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk core logic, final diff review, high-risk live/external ops, and quick inline actions where worker cold-start overhead isn't worth it.
-  - **Scouter (`ligong --read-only` — offload heavy context)**: cross-repo/multi-branch version & diff audits, codebase/PR/config reviews, large log/metric digging — digest noisy context in isolation and return compact conclusions.
-  - **Editor / Builder (`ligong run` / `ligong batch` — offload clear execution)**: once Brain defines the spec & acceptance checks, weigh offloading multi-file implementation, refactoring, test/CI fix loops, verification/repro scripts, and report/doc drafting (`--no-worktree` for non-git dirs) — even if Brain already read the files during planning, don't default to bulk inline edits out of inertia; keep quick small tweaks or tight interactive/visual iterations on Brain.
+ANTIGRAVITY_GEMINI_RULE = """\
+## Ligong (`ligong` CLI) — Default-Delegate Orchestration
+
+- **Default Bias: DELEGATE — Phase 0 Intent Gate** (classify every request BEFORE calling tools):
+  1. **Direct (keep on Brain ONLY for these)**: single-file/known-line atomic edits, 1–2 fast lookups, clarifying ambiguous requirements, architecture trade-offs, tight interactive UI tweaks, and high-risk live/remote/browser operations.
+  2. **Scouter (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: cross-module or multi-repo/branch audits, PR/codebase/config reviews, and large log/database/metric analysis (pass `--output-dir <empty_dir>` when writing persistent reports).
+  3. **Builder (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate multi-file implementation, refactoring, unit/integration test & CI/lint fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) — even if Brain already read the files during planning.
+  4. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code exploration, analysis, or implementation — always route to `ligong`.
 - **Run**: Single → `run_command(WaitMsBeforeAsync=500)` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `--backend codex` only for cross-model review; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
 - **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
 - **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line:
@@ -46,17 +49,18 @@ ANTIGRAVITY_GEMINI_RULE = """\
 ANTIGRAVITY_SKILL = """\
 ---
 name: qoder-worker
-description: Architect/Worker delegation via `ligong` CLI — offload bounded execution (Editor) and heavy read-only context digestion (Scouter) to local `qodercli` while keeping high-tier reasoning on Brain.
+description: Default-delegate Architect/Worker orchestration via `ligong` CLI — mandatory Phase 0 routing of Scouter (multi-repo/log/review) and Builder (multi-file coding/test/report) work to local `qodercli`.
 ---
 
 # qoder-worker
 
-Use an **Architect (Brain) + Scouter/Editor (Ligong)** workflow to save primary Brain quota without sacrificing quality or triggering rework.
+Operate as a **Tech-Lead Orchestrator (Brain)** backed by isolated **`ligong` Workers (`qodercli`)**. Default bias is **DELEGATE** — keep your primary context window clean and reserve Brain tokens for planning, high-risk judgment, and final verification.
 
-## Routing principles (Plan → Route → Verify → Escalate)
-- **Keep on Brain (Architect)**: ambiguous specs, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk logic, final diff review, high-risk live ops, and fast inline actions where worker startup overhead outweighs benefit.
-- **Delegate as Scouter (`--read-only`)**: high-volume read-only investigation — multi-repo/branch version & diff audits, PR/codebase/config reviews, large log/metric analysis — so noisy context stays out of Brain's window.
-- **Delegate as Editor (`ligong run` / `ligong batch`)**: once the approach and acceptance criteria are clear, weigh offloading multi-file implementation, refactoring, test/CI fix loops, verification scripts, and report/doc drafting (even if Brain already read the files during planning, avoid bulk inline edits out of inertia; keep quick small tweaks or tight visual iterations on Brain). Prefer `ligong` over built-in subagents.
+## Phase 0 Intent Gate (classify BEFORE acting)
+1. **Direct (Brain handles inline)**: atomic 1-file tweaks, 1–2 quick lookups, requirement clarification, architecture decisions, tight visual/UI iterations, and live external/remote/browser operations.
+2. **Scouter (`MUST` run `ligong --read-only`)**: multi-module or multi-repo/branch audits, PR/codebase/config reviews, and large log/database/metric analysis (`--output-dir <empty_dir>` for persistent reports).
+3. **Builder (`MUST` run `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate multi-file implementation, refactoring, unit/integration test & CI fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) — even if you already read the files while planning.
+4. **No Built-in Subagents**: NEVER call `invoke_subagent` (`research` / `self`) for code/log/implementation tasks; always use `ligong`.
 
 ## How to delegate
 1. Single bounded task — run in background via `run_command` (`WaitMsBeforeAsync=500`):
@@ -71,12 +75,13 @@ Use an **Architect (Brain) + Scouter/Editor (Ligong)** workflow to save primary 
 """
 
 CODEX_AGENTS_RULE = """\
-## Ligong (`ligong` CLI) — Architect / Worker Orchestration
+## Ligong (`ligong` CLI) — Default-Delegate Orchestration
 
-- **Plan → Route → Verify → Escalate** (judge by cognitive tier, context volume & rework risk — never by rigid line counts):
-  - **Architect (Brain — keep)**: ambiguous requirements, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk core logic, final diff review, high-risk live ops, and quick inline actions where worker cold-start overhead isn't worth it.
-  - **Scouter (`ligong --read-only` — offload heavy context)**: cross-repo/multi-branch version & diff audits, codebase/PR/config reviews, large log/metric digging — digest noisy context in isolation and return compact conclusions.
-  - **Editor / Builder (`ligong run` / `ligong batch` — offload clear execution)**: once Brain defines the spec & acceptance checks, weigh offloading multi-file implementation, refactoring, test/CI fix loops, verification scripts, and report/doc drafting (`--no-worktree` for non-git dirs) using default `qoder` backend (never `--backend codex` unless explicitly requested) — even if Brain already read the files during planning, avoid bulk inline edits out of inertia; keep quick small tweaks on Brain.
+- **Default Bias: DELEGATE — Phase 0 Intent Gate** (classify every request BEFORE calling tools):
+  1. **Direct (keep on Brain ONLY for these)**: single-file/known-line atomic edits, 1–2 fast lookups, clarifying ambiguous requirements, architecture trade-offs, and high-risk live/remote operations.
+  2. **Scouter (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: cross-module or multi-repo/branch audits, PR/codebase/config reviews, and large log/database/metric analysis (pass `--output-dir <empty_dir>` when writing persistent reports).
+  3. **Builder (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate multi-file implementation, refactoring, test & CI/lint fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) using default `qoder` backend (never `--backend codex` unless explicitly requested) — even if Brain already read the files during planning.
+  4. **No Built-in Subagents**: NEVER spawn Codex subagents for code exploration, analysis, or implementation — always route to `ligong`.
 - **Run**: Single → `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. MCP fallback: `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`. NEVER pass short `--timeout`; never delegate heavy native builds.
 - **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
 - **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line:
@@ -87,17 +92,18 @@ CODEX_AGENTS_RULE = """\
 CODEX_SKILL = """\
 ---
 name: qoder-worker
-description: Architect/Worker delegation via `ligong` CLI — offload bounded execution (Editor) and heavy read-only context digestion (Scouter) to local `qodercli` instead of spawning Codex subagents.
+description: Default-delegate Architect/Worker orchestration via `ligong` CLI — mandatory Phase 0 routing of Scouter (multi-repo/log/review) and Builder (multi-file coding/test/report) work to local `qodercli`.
 ---
 
 # qoder-worker
 
-Use an **Architect (Codex Brain) + Scouter/Editor (Ligong / Qoder)** workflow to save Codex quota without sacrificing quality or triggering rework.
+Operate as a **Tech-Lead Orchestrator (Codex Brain)** backed by isolated **`ligong` Workers (`qodercli`)**. Default bias is **DELEGATE** — keep your primary context window clean and save Codex quota.
 
-## Routing principles (Plan → Route → Verify → Escalate)
-- **Keep on Brain (Architect)**: ambiguous specs, architecture trade-offs, complex cross-system root-cause reasoning, subtle/high-rework-risk logic, final diff review, high-risk live ops, and fast inline actions where worker startup overhead outweighs benefit.
-- **Delegate as Scouter (`--read-only`)**: high-volume read-only investigation — multi-repo/branch version & diff audits, PR/codebase/config reviews, large log/metric analysis.
-- **Delegate as Editor (`ligong run` / `ligong batch`)**: bounded implementation, refactoring, tests, verification scripts, and report/doc drafting once the approach and acceptance criteria are clear. Prefer `ligong` over Codex built-in subagents (keep default `qoder` backend).
+## Phase 0 Intent Gate (classify BEFORE acting)
+1. **Direct (Brain handles inline)**: atomic 1-file tweaks, 1–2 quick lookups, requirement clarification, architecture decisions, and live external/remote operations.
+2. **Scouter (`MUST` run `ligong --read-only`)**: multi-module or multi-repo/branch audits, PR/codebase/config reviews, and large log/database/metric analysis (`--output-dir <empty_dir>` for persistent reports).
+3. **Builder (`MUST` run `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate multi-file implementation, refactoring, test & CI fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs, default `qoder` backend) — even if you already read the files while planning.
+4. **No Built-in Subagents**: NEVER spawn Codex built-in subagents when `ligong` can handle the task.
 
 ## How to delegate
 1. Single bounded task:
@@ -118,8 +124,8 @@ If the shell sandbox blocks network/worktree access and `ligong` MCP tools are a
 CLAUDE_RULE = """\
 ## Ligong (Qoder Worker) Delegation
 
-- **Architect / Worker orchestration (Plan → Route → Verify → Escalate)**: judge by cognitive tier, context volume & rework risk rather than rigid line counts. Keep ambiguous design, complex root-cause reasoning, subtle/high-rework-risk logic, final review, high-risk live ops, and fast inline actions on Brain; delegate **Scouter** work (`--read-only`: multi-repo/branch diff audits, PR/config reviews, large log digging) and well-specified **Editor** work (`ligong run` / `ligong batch`: implementation, refactoring, tests, scripts, reports; `--no-worktree` for non-git dirs) to `ligong` CLI (`Qwen4-Max` + `max`).
-- **Prefer `ligong` over built-in subagents** when parallelizing or offloading heavy/bounded tasks (default backend is `qoder`; pass `--backend codex` only for cross-model review).
+- **Default Bias: DELEGATE — Phase 0 Intent Gate**: classify every request BEFORE acting. Keep atomic 1-file edits, 1–2 fast lookups, requirement clarification, architecture trade-offs, and live external/remote ops on Brain. **MUST delegate** Scouter work (`--read-only`: multi-repo/module audits, PR/code/config reviews, large log/DB/metric analysis) and clear Builder work (`ligong run` / `ligong batch`: multi-file implementation, refactoring, test/CI fix loops, scripts, full report/doc drafting; `--no-worktree` for non-git dirs) to `ligong` CLI (`Qwen4-Max` + `max`).
+- **No Built-in Subagents**: NEVER spawn built-in subagents (`Task` / `Explore`) for code exploration, analysis, or implementation — always route to `ligong` (default backend `qoder`; pass `--backend codex` only for cross-model review).
 - **Guardrails & Escalation**: NEVER pass a short `--timeout` (300s idle / 3600s ceiling); use `ligong start` + `ligong wait <task_id>` for extra-long detached jobs; MCP fallback: `dispatch_to_qoder` / `run_qoder_batch` / `wait_qoder_task` / `merge_qoder_worktree`; land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`). If a worker stalls (`turns_completed == 0`) or fails after 1 `resume_hint` retry, escalate back to Brain immediately.
 - **Attribution footer (1–2 lines max)**: ONLY when `ligong` was actually used, end your reply with `---` + 1 compact badge line (`` **`🛠️ LIGONG · 编码`** `` / `🔍 审查` / `📊 分析` / `⚡ 并发` + model/turns/time + verbatim `offload_hint` from JSON if present + concrete list of modules/files/artifacts handled & Brain review status + `[trace](file://<progress_file>)`); omit completely when unused.
 """
@@ -215,7 +221,7 @@ def upsert_marked_block(path: Path, block: str, dry_run: bool = False) -> dict[s
     return _upsert_delimited_block(path, block, QODER_WORKER_START, QODER_WORKER_END, dry_run)
 
 
-def _write_skill(path: Path, content: str, dry_run: bool) -> dict[str, Any]:
+def _write_text_file(path: Path, content: str, dry_run: bool) -> dict[str, Any]:
     path = Path(path)
     exists = path.exists()
     unchanged = exists and path.read_text(encoding="utf-8") == content
@@ -233,6 +239,20 @@ def _write_skill(path: Path, content: str, dry_run: bool) -> dict[str, Any]:
         _atomic_text(path, content)
         result["written"] = True
     return result
+
+
+def _remove_file_if_exists(path: Path, dry_run: bool) -> dict[str, Any] | None:
+    path = Path(path)
+    if not path.exists():
+        return None
+    if not dry_run:
+        path.unlink(missing_ok=True)
+    return {
+        "path": str(path),
+        "action": "removed",
+        "written": not dry_run,
+        "dry_run": dry_run,
+    }
 
 
 def upsert_codex_mcp_toml(
@@ -276,6 +296,28 @@ def upsert_codex_mcp_toml(
     return _upsert_delimited_block(config_path, block, LIGONG_MCP_START, LIGONG_MCP_END, dry_run)
 
 
+def _resolve_ligong_hook_cmd() -> str:
+    """Resolve the fastest zero-import-bloat command for Antigravity lifecycle hooks."""
+    found_hook = shutil.which("ligong-hook")
+    if found_hook:
+        return json.dumps(found_hook) if " " in found_hook else found_hook
+    ligong = shutil.which("ligong")
+    if ligong:
+        for base in (Path(ligong).resolve().parent, Path(ligong).parent):
+            sibling = base / "ligong-hook"
+            if sibling.exists():
+                s = str(sibling)
+                return json.dumps(s) if " " in s else s
+            py_bin = base / "python"
+            if py_bin.exists():
+                p = str(py_bin)
+                p_arg = json.dumps(p) if " " in p else p
+                return f"{p_arg} -m ligong.hooks"
+        l_arg = json.dumps(ligong) if " " in ligong else ligong
+        return f"{l_arg} _hook"
+    return "ligong _hook"
+
+
 def _resolve_ligong_mcp_bin() -> str:
     found = shutil.which("ligong-mcp")
     if found:
@@ -289,10 +331,54 @@ def _resolve_ligong_mcp_bin() -> str:
     return "ligong-mcp"
 
 
+def _build_antigravity_plugin_manifest() -> str:
+    manifest = {
+        "name": ANTIGRAVITY_PLUGIN_NAME,
+        "displayName": "Ligong Orchestrator",
+        "description": (
+            "Runtime delegation guardrails for Ligong: redirects built-in code/research subagents "
+            "to local `ligong` workers and injects debounced Phase-0 / agent-usage reminders in long turns."
+        ),
+        "version": "0.2.0",
+        "repository": "https://github.com/qianxunslimg/ligong-qoder-mcp",
+    }
+    return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+
+
+def _build_antigravity_hooks_json(hook_cmd: str) -> str:
+    hooks_cfg = {
+        "ligong-subagent-guard": {
+            "PreToolUse": [
+                {
+                    "matcher": "invoke_subagent",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd,
+                            "timeout": 5,
+                        }
+                    ],
+                }
+            ]
+        },
+        "ligong-agent-usage-reminder": {
+            "PreInvocation": [
+                {
+                    "type": "command",
+                    "command": hook_cmd,
+                    "timeout": 5,
+                }
+            ]
+        },
+    }
+    return json.dumps(hooks_cfg, indent=2, ensure_ascii=False) + "\n"
+
+
 def setup_brain(
     brain: str,
     *,
     with_mcp: bool = False,
+    with_hooks: bool = True,
     dry_run: bool = False,
     home_dir: Path | None = None,
 ) -> dict[str, Any]:
@@ -305,6 +391,7 @@ def setup_brain(
     home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
 
     qoder_bin = _resolve_qoder_bin()
+    hook_cmd = _resolve_ligong_hook_cmd()
     ligong_mcp_bin = _resolve_ligong_mcp_bin()
     default_model = _resolve_model(None) or DEFAULT_MODEL_FALLBACK
     default_effort = _resolve_reasoning_effort(None) or DEFAULT_REASONING_EFFORT_FALLBACK
@@ -324,18 +411,39 @@ def setup_brain(
             )
         )
         files.append(
-            _write_skill(
+            _write_text_file(
                 home / ".gemini" / "config" / "skills" / "qoder-worker" / "SKILL.md",
                 ANTIGRAVITY_SKILL,
                 dry_run,
             )
         )
+        plugin_dir = home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+        if with_hooks:
+            files.append(
+                _write_text_file(
+                    plugin_dir / "plugin.json",
+                    _build_antigravity_plugin_manifest(),
+                    dry_run,
+                )
+            )
+            files.append(
+                _write_text_file(
+                    plugin_dir / "hooks.json",
+                    _build_antigravity_hooks_json(hook_cmd),
+                    dry_run,
+                )
+            )
+        else:
+            for stale in (plugin_dir / "hooks.json", plugin_dir / "plugin.json"):
+                removed = _remove_file_if_exists(stale, dry_run)
+                if removed is not None:
+                    files.append(removed)
     elif brain == "codex":
         files.append(
             upsert_marked_block(home / ".codex" / "AGENTS.md", CODEX_AGENTS_RULE, dry_run=dry_run)
         )
         files.append(
-            _write_skill(
+            _write_text_file(
                 home / ".codex" / "skills" / "qoder-worker" / "SKILL.md",
                 CODEX_SKILL,
                 dry_run,
@@ -361,6 +469,7 @@ def setup_brain(
         "ok": True,
         "brain": brain,
         "with_mcp": with_mcp,
+        "with_hooks": with_hooks if brain == "antigravity" else False,
         "dry_run": dry_run,
         "home_dir": str(home),
         "files": files,
