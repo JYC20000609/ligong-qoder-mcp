@@ -1,13 +1,17 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from ligong.hooks import dispatch_hook_payload
 from ligong.setup import (
     ANTIGRAVITY_PLUGIN_NAME,
     LIGONG_MCP_END,
     LIGONG_MCP_START,
     QODER_WORKER_END,
     QODER_WORKER_START,
+    get_global_mode,
+    set_global_mode,
     setup_brain,
     upsert_codex_mcp_toml,
     upsert_marked_block,
@@ -114,7 +118,6 @@ class TestSetupBrain(unittest.TestCase):
             self.assertIn(QODER_WORKER_START, content)
             self.assertIn("qoder-worker", skill.read_text(encoding="utf-8"))
 
-            import json
             hooks_data = json.loads(hooks_json.read_text(encoding="utf-8"))
             self.assertIn("ligong-subagent-guard", hooks_data)
             self.assertIn("ligong-agent-usage-reminder", hooks_data)
@@ -175,6 +178,82 @@ class TestSetupBrain(unittest.TestCase):
     def test_unknown_brain_raises(self) -> None:
         with self.assertRaises(ValueError):
             setup_brain("nope")
+
+    def test_global_mode_off_and_on_preserves_custom_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            gemini = home / ".gemini" / "GEMINI.md"
+            gemini.parent.mkdir(parents=True, exist_ok=True)
+            gemini.write_text("# Custom Top Rule\n\nKeep me.\n", encoding="utf-8")
+
+            setup_brain("antigravity", home_dir=home)
+            setup_brain("codex", home_dir=home)
+            gemini.write_text(
+                gemini.read_text(encoding="utf-8") + "\n<!-- CUSTOM_END -->\n",
+                encoding="utf-8",
+            )
+
+            # Default mode is ON
+            st0 = get_global_mode(home_dir=home, env={})
+            self.assertEqual(st0["mode"], "on")
+            self.assertTrue(st0["enabled"])
+            self.assertEqual(sorted(st0["configured_brains"]), ["antigravity", "codex"])
+
+            # Turn OFF globally
+            off_res = set_global_mode(False, home_dir=home, env={})
+            self.assertEqual(off_res["mode"], "off")
+            self.assertFalse(off_res["enabled"])
+            self.assertEqual(get_global_mode(home_dir=home, env={})["mode"], "off")
+
+            g_off = gemini.read_text(encoding="utf-8")
+            self.assertIn("# Custom Top Rule", g_off)
+            self.assertIn("<!-- CUSTOM_END -->", g_off)
+            self.assertIn("PAUSED (Brain-Direct Mode)", g_off)
+            self.assertNotIn("Phase 0 Intent Gate", g_off)
+            self.assertIn(
+                "PAUSED (Brain-Direct Mode)",
+                (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"),
+            )
+
+            hooks_off = json.loads(
+                (
+                    home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME / "hooks.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertFalse(hooks_off["ligong-subagent-guard"]["enabled"])
+            self.assertFalse(hooks_off["ligong-agent-usage-reminder"]["enabled"])
+
+            # Runtime hook executable also stays silent when global mode is OFF
+            sub_payload = {
+                "hookEventName": "PreToolUse",
+                "cwd": "/work/app",
+                "workspacePaths": ["/work/app"],
+                "toolCall": {
+                    "id": "t1",
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": "research", "Prompt": "Find bugs"},
+                },
+            }
+            self.assertEqual(dispatch_hook_payload(sub_payload, home_dir=home, env={}), {})
+
+            # Turn ON globally again -> restores full Phase-0 rules & active hooks
+            on_res = set_global_mode(True, home_dir=home, env={})
+            self.assertEqual(on_res["mode"], "on")
+            self.assertTrue(on_res["enabled"])
+            g_on = gemini.read_text(encoding="utf-8")
+            self.assertIn("Phase 0 Intent Gate", g_on)
+            self.assertIn("# Custom Top Rule", g_on)
+            self.assertIn("<!-- CUSTOM_END -->", g_on)
+            hooks_on = json.loads(
+                (
+                    home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME / "hooks.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertTrue(hooks_on["ligong-subagent-guard"]["enabled"])
+            self.assertEqual(
+                dispatch_hook_payload(sub_payload, home_dir=home, env={}).get("decision"),
+                "deny",
+            )
 
 
 if __name__ == "__main__":

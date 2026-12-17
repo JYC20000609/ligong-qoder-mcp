@@ -55,7 +55,7 @@ from .server import (
     list_qoder_models,
     review_qoder_worktree,
 )
-from .setup import setup_brain
+from .setup import get_global_mode, set_global_mode, setup_brain
 from .stats import (
     format_offload_summary,
     format_stats_report,
@@ -857,6 +857,7 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
             "default_reasoning_effort": default_backend_impl.resolve_reasoning_effort(None),
             "default_idle_timeout_seconds": _resolve_idle_timeout(None),
             "default_max_runtime_seconds": _resolve_max_runtime(None),
+            "auto_delegation_mode": get_global_mode()["mode"],
             "error": "; ".join(errors) or None,
         }
     )
@@ -908,6 +909,31 @@ async def _cmd_setup(args: argparse.Namespace) -> int:
 
 async def _cmd_hook(_args: argparse.Namespace) -> int:
     return run_stdio_hook()
+
+
+async def _cmd_on(args: argparse.Namespace) -> int:
+    res = set_global_mode(True, dry_run=args.dry_run)
+    _print_json(res)
+    return 0
+
+
+async def _cmd_off(args: argparse.Namespace) -> int:
+    res = set_global_mode(False, dry_run=args.dry_run)
+    _print_json(res)
+    return 0
+
+
+async def _cmd_mode(args: argparse.Namespace) -> int:
+    target = getattr(args, "target", None)
+    if target is None or target == "status":
+        _print_json(get_global_mode())
+        return 0
+    if target == "toggle":
+        current = get_global_mode()["enabled"]
+        _print_json(set_global_mode(not current, dry_run=args.dry_run))
+        return 0
+    _print_json(set_global_mode(target == "on", dry_run=args.dry_run))
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1071,6 +1097,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_setup.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
 
+    # ligong on / off / mode (global switch)
+    p_on = sub.add_parser(
+        "on",
+        help="Enable global Ligong auto-delegation across all configured Brains and runtime hooks.",
+    )
+    p_on.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
+
+    p_off = sub.add_parser(
+        "off",
+        help="Pause global Ligong auto-delegation (Brain-direct mode for max speed; explicit `ligong` CLI still works).",
+    )
+    p_off.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
+
+    p_mode = sub.add_parser(
+        "mode",
+        help="Inspect or switch global Ligong auto-delegation mode (`on` / `off` / `toggle` / `status`).",
+    )
+    p_mode.add_argument(
+        "target",
+        nargs="?",
+        choices=["on", "off", "toggle", "status"],
+        default=None,
+        help="Optional action (`status` when omitted).",
+    )
+    p_mode.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
+
     # ligong stats
     p_stats = sub.add_parser(
         "stats",
@@ -1110,6 +1162,9 @@ def main(argv: list[str] | None = None) -> None:
         "doctor": _cmd_doctor,
         "stats": _cmd_stats,
         "setup": _cmd_setup,
+        "on": _cmd_on,
+        "off": _cmd_off,
+        "mode": _cmd_mode,
     }
     try:
         rc = asyncio.run(handlers[args.command](args))

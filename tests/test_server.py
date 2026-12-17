@@ -168,6 +168,15 @@ class TestQoderMcpServer(unittest.TestCase):
 
         st_none = parser.parse_args(["stats", "--no-brain"])
         self.assertTrue(st_none.no_brain)
+
+        on_args = parser.parse_args(["on"])
+        self.assertEqual(on_args.command, "on")
+        off_args = parser.parse_args(["off", "--dry-run"])
+        self.assertEqual(off_args.command, "off")
+        self.assertTrue(off_args.dry_run)
+        mode_args = parser.parse_args(["mode", "toggle"])
+        self.assertEqual(mode_args.command, "mode")
+        self.assertEqual(mode_args.target, "toggle")
         self.assertEqual(st_none.brain, "all")
 
 

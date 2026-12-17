@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +143,25 @@ ANTIGRAVITY_SKILL += _REVIEW_RULES
 CODEX_AGENTS_RULE += _REVIEW_RULES
 CODEX_SKILL += _REVIEW_RULES
 CLAUDE_RULE += _REVIEW_RULES
+
+PAUSED_RULE = """\
+## Ligong (`ligong` CLI) — PAUSED (Brain-Direct Mode)
+
+- **Global Auto-Delegation is OFF** (`ligong off`): handle coding, code reviews, analysis, and subagents directly on the primary Brain for maximum speed.
+- Do **NOT** automatically invoke `ligong` unless the user explicitly asks to use `ligong` / `qoder` in their prompt.
+- Re-enable anytime with `ligong on`.
+"""
+
+PAUSED_ANTIGRAVITY_SKILL = """\
+---
+name: qoder-worker
+description: On-demand `ligong` CLI reference (global auto-delegation is currently PAUSED via `ligong off` — use ONLY when explicitly requested by the user).
+---
+
+# qoder-worker (Paused — Explicit Use Only)
+
+Global Ligong auto-delegation is currently **OFF** (`ligong off`). Handle tasks directly on the primary Brain unless the user explicitly asks to run `ligong` (re-enable auto-delegation with `ligong on`).
+"""
 
 
 def _extract_delimited(text: str, start_marker: str, end_marker: str) -> str:
@@ -345,9 +365,10 @@ def _build_antigravity_plugin_manifest() -> str:
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
 
 
-def _build_antigravity_hooks_json(hook_cmd: str) -> str:
+def _build_antigravity_hooks_json(hook_cmd: str, *, enabled: bool = True) -> str:
     hooks_cfg = {
         "ligong-subagent-guard": {
+            "enabled": enabled,
             "PreToolUse": [
                 {
                     "matcher": "invoke_subagent",
@@ -359,19 +380,164 @@ def _build_antigravity_hooks_json(hook_cmd: str) -> str:
                         }
                     ],
                 }
-            ]
+            ],
         },
         "ligong-agent-usage-reminder": {
+            "enabled": enabled,
             "PreInvocation": [
                 {
                     "type": "command",
                     "command": hook_cmd,
                     "timeout": 5,
                 }
-            ]
+            ],
         },
     }
     return json.dumps(hooks_cfg, indent=2, ensure_ascii=False) + "\n"
+
+
+def _global_state_path(home: Path, env: dict[str, str] | None = None) -> Path:
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("LIGONG_STATE_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg = env_map.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else home / ".config"
+    return base / "ligong" / "state.json"
+
+
+def _read_global_state(home: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+    path = _global_state_path(home, env)
+    if not path.is_file():
+        return {"enabled": True, "state_file": str(path)}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                "enabled": raw.get("enabled") is not False,
+                "updated_at": raw.get("updated_at"),
+                "state_file": str(path),
+            }
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"enabled": True, "state_file": str(path)}
+
+
+def _brain_rule_paths(home: Path) -> dict[str, Path]:
+    return {
+        "antigravity": home / ".gemini" / "GEMINI.md",
+        "codex": home / ".codex" / "AGENTS.md",
+        "claude": home / ".claude" / "CLAUDE.md",
+    }
+
+
+def _file_has_ligong_markers(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    s = text.find(QODER_WORKER_START)
+    e = text.find(QODER_WORKER_END)
+    return s != -1 and e != -1 and e > s
+
+
+def get_global_mode(
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Inspect whether Ligong auto-delegation is globally enabled (`on`) or paused (`off`)."""
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    state = _read_global_state(home, env)
+    enabled = bool(state["enabled"])
+    configured_brains = [
+        b for b, p in _brain_rule_paths(home).items() if _file_has_ligong_markers(p)
+    ]
+    plugin_hooks = home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME / "hooks.json"
+    return {
+        "ok": True,
+        "mode": "on" if enabled else "off",
+        "enabled": enabled,
+        "state_file": state["state_file"],
+        "updated_at": state.get("updated_at"),
+        "configured_brains": configured_brains,
+        "antigravity_hooks_installed": plugin_hooks.is_file(),
+    }
+
+
+def set_global_mode(
+    enabled: bool,
+    *,
+    dry_run: bool = False,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Switch global Ligong auto-delegation ON or OFF across all installed Brains & hooks."""
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    state_path = _global_state_path(home, env)
+    now_ts = round(time.time(), 3)
+    state_payload = (
+        json.dumps({"enabled": bool(enabled), "updated_at": now_ts}, indent=2) + "\n"
+    )
+
+    files: list[dict[str, Any]] = [
+        _write_text_file(state_path, state_payload, dry_run)
+    ]
+
+    rule_map = {
+        "antigravity": ANTIGRAVITY_GEMINI_RULE if enabled else PAUSED_RULE,
+        "codex": CODEX_AGENTS_RULE if enabled else PAUSED_RULE,
+        "claude": CLAUDE_RULE if enabled else PAUSED_RULE,
+    }
+    updated_brains: list[str] = []
+    for brain_name, rule_path in _brain_rule_paths(home).items():
+        if _file_has_ligong_markers(rule_path):
+            updated_brains.append(brain_name)
+            files.append(upsert_marked_block(rule_path, rule_map[brain_name], dry_run=dry_run))
+
+    # Sync skill descriptions and Antigravity hooks if present
+    agy_skill = home / ".gemini" / "config" / "skills" / "qoder-worker" / "SKILL.md"
+    if agy_skill.is_file():
+        files.append(
+            _write_text_file(
+                agy_skill,
+                ANTIGRAVITY_SKILL if enabled else PAUSED_ANTIGRAVITY_SKILL,
+                dry_run,
+            )
+        )
+
+    codex_skill = home / ".codex" / "skills" / "qoder-worker" / "SKILL.md"
+    if codex_skill.is_file():
+        files.append(
+            _write_text_file(
+                codex_skill,
+                CODEX_SKILL if enabled else PAUSED_ANTIGRAVITY_SKILL,
+                dry_run,
+            )
+        )
+
+    plugin_hooks = home / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME / "hooks.json"
+    if plugin_hooks.is_file():
+        hook_cmd = _resolve_ligong_hook_cmd()
+        files.append(
+            _write_text_file(
+                plugin_hooks,
+                _build_antigravity_hooks_json(hook_cmd, enabled=enabled),
+                dry_run,
+            )
+        )
+
+    return {
+        "ok": True,
+        "mode": "on" if enabled else "off",
+        "enabled": bool(enabled),
+        "dry_run": dry_run,
+        "home_dir": str(home),
+        "updated_brains": updated_brains,
+        "files": files,
+    }
 
 
 def setup_brain(
@@ -405,6 +571,15 @@ def setup_brain(
         )
 
     if brain == "antigravity":
+        state_path = _global_state_path(home)
+        if state_path.is_file() and not _read_global_state(home)["enabled"]:
+            files.append(
+                _write_text_file(
+                    state_path,
+                    json.dumps({"enabled": True, "updated_at": round(time.time(), 3)}, indent=2) + "\n",
+                    dry_run,
+                )
+            )
         files.append(
             upsert_marked_block(
                 home / ".gemini" / "GEMINI.md", ANTIGRAVITY_GEMINI_RULE, dry_run=dry_run
@@ -439,6 +614,15 @@ def setup_brain(
                 if removed is not None:
                     files.append(removed)
     elif brain == "codex":
+        state_path = _global_state_path(home)
+        if state_path.is_file() and not _read_global_state(home)["enabled"]:
+            files.append(
+                _write_text_file(
+                    state_path,
+                    json.dumps({"enabled": True, "updated_at": round(time.time(), 3)}, indent=2) + "\n",
+                    dry_run,
+                )
+            )
         files.append(
             upsert_marked_block(home / ".codex" / "AGENTS.md", CODEX_AGENTS_RULE, dry_run=dry_run)
         )
@@ -461,6 +645,15 @@ def setup_brain(
                 )
             )
     elif brain == "claude":
+        state_path = _global_state_path(home)
+        if state_path.is_file() and not _read_global_state(home)["enabled"]:
+            files.append(
+                _write_text_file(
+                    state_path,
+                    json.dumps({"enabled": True, "updated_at": round(time.time(), 3)}, indent=2) + "\n",
+                    dry_run,
+                )
+            )
         files.append(
             upsert_marked_block(home / ".claude" / "CLAUDE.md", CLAUDE_RULE, dry_run=dry_run)
         )

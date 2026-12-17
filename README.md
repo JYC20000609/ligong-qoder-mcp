@@ -337,6 +337,16 @@ ligong stats --stats-file /path/to/stats.jsonl
 | **VS Code Codex / Codex CLI** | `ligong setup codex`<br/>`ligong setup codex --with-mcp` | `~/.codex/AGENTS.md` + `~/.codex/skills/qoder-worker/SKILL.md`（`--with-mcp` 额外写入 `~/.codex/config.toml`） | `ligong stats --brain codex` |
 | **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
 
+### 全局一键开关（配额充裕 vs 省额度模式切换）
+
+当主模型额度充裕、希望追求极致响应速度时，可随时一键暂停全局自动委派（仅替换 `<!-- QODER_WORKER_START/END -->` 块并静默运行时 Hook，保留所有其他自定义规则；手动显式执行 `ligong run` 仍正常可用）：
+
+```bash
+ligong off          # ⏸️ 切回主大脑直做模式（全速、停用自动委派与运行时 Hook）
+ligong on           # ⚡ 恢复全局自动委派模式（恢复 Phase-0 规则与运行时 Hook）
+ligong mode         # 🔍 查看当前全局模式状态（也支持 ligong mode toggle）
+```
+
 <details>
 <summary>📝 查看 <code>ligong setup antigravity</code> 写入的 Phase 0 编排规则与运行时 Hook</summary>
 

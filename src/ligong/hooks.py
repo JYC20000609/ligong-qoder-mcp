@@ -49,6 +49,35 @@ _SCOPE_END = "<!-- LIGONG_SCOPE_END -->"
 _QUOTED_TOKEN_RE = re.compile(r"`([^`\n]{2,120})`")
 
 
+def _state_file_path(home: Path, env_map: dict[str, str]) -> Path:
+    explicit = env_map.get("LIGONG_STATE_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg = env_map.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else home / ".config"
+    return base / "ligong" / "state.json"
+
+
+def is_globally_enabled(
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> bool:
+    """Return True unless global auto-delegation has been switched off via `ligong off`."""
+    env_map = env if env is not None else os.environ
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    state_path = _state_file_path(home, env_map)
+    if not state_path.is_file():
+        return True
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("enabled") is False:
+            return False
+    except (OSError, json.JSONDecodeError):
+        return True
+    return True
+
+
 def _extract_scope_excluded_tokens(gemini_md_path: Path) -> list[str]:
     """Extract path tokens inside an optional `<!-- LIGONG_SCOPE_START -->` user block."""
     if not gemini_md_path.is_file():
@@ -87,6 +116,8 @@ def is_excluded_workspace(
     if env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() in {"1", "true", "yes"}:
         return True
     if env_map.get("LIGONG_ACTIVE_WORKER", "").strip():
+        return True
+    if not is_globally_enabled(home_dir=home_dir, env=env_map):
         return True
 
     patterns: list[str] = []
