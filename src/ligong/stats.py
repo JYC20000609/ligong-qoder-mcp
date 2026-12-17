@@ -55,15 +55,33 @@ def format_token_short(count: int) -> str:
     return str(max(0, int(count)))
 
 
+def _parse_iso_epoch(raw: Any) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    val = raw.strip()
+    if val.endswith("Z"):
+        val = val[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(val)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
 def read_antigravity_turn_tokens(
     *,
     conversation_id: str | None = None,
     app_data_dir: Path | None = None,
+    since_ts: float | None = None,
 ) -> int | None:
-    """Read fresh (non-cached input + output) Brain tokens spent in the current Antigravity user turn.
+    """Read fresh (non-cached input + output) Brain tokens spent in the active Antigravity task turn.
 
     Uses `ANTIGRAVITY_CONVERSATION_ID` and `ANTIGRAVITY_APP_DATA_DIR` set by Antigravity so concurrent
-    windows never cross-talk. Returns `None` outside Antigravity or if transcript is unavailable.
+    windows never cross-talk. When `since_ts` (the task/batch start epoch) is provided, only explicit
+    user messages created *at or before* `since_ts` reset the turn anchor — preventing mid-run status
+    check messages from wiping out the initiating turn's token expenditure.
     """
     if os.environ.get("LIGONG_DISABLE_BRAIN_CONTEXT") == "1":
         return None
@@ -96,7 +114,9 @@ def read_antigravity_turn_tokens(
                 if not isinstance(obj, dict):
                     continue
                 if obj.get("source") == "USER_EXPLICIT" and obj.get("type") == "USER_INPUT":
-                    turn_tokens = 0
+                    step_ts = _parse_iso_epoch(obj.get("created_at"))
+                    if since_ts is None or step_ts is None or step_ts <= since_ts + 0.5:
+                        turn_tokens = 0
                 elif obj.get("type") == "PLANNER_RESPONSE":
                     inp = obj.get("input_tokens")
                     out = obj.get("output_tokens")

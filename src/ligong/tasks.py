@@ -181,7 +181,7 @@ class TaskRecord:
             "estimated_output_tokens": est_output,
         }
         if self.status != "running" and not self._brain_turn_checked:
-            self._brain_turn_tokens = read_antigravity_turn_tokens()
+            self._brain_turn_tokens = read_antigravity_turn_tokens(since_ts=self.started_at)
             self._brain_turn_checked = True
         offload = compute_offload_summary(
             reported_input_tokens=self.reported_input_tokens,

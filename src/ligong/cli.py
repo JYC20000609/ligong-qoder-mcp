@@ -646,7 +646,7 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
         total_worker_est,
         total_boundary_est,
         source="batch_aggregate",
-        brain_turn_tokens=read_antigravity_turn_tokens(),
+        brain_turn_tokens=read_antigravity_turn_tokens(since_ts=started),
     )
     if batch_offload:
         batch_payload["offload_hint"] = batch_offload["offload_hint"]

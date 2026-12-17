@@ -421,6 +421,52 @@ class TestOffloadSummary(unittest.TestCase):
                 6000,
             )
 
+            # Mid-run status-check messages AFTER task `since_ts` must NOT reset the initiating turn's tokens
+            rows_cross_turn = [
+                {
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-17T06:40:00Z",
+                    "content": "old unrelated turn",
+                },
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 88888, "output_tokens": 112},
+                {
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-17T06:45:14Z",
+                    "content": "kick off 24-repo batch",
+                },
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 14000, "output_tokens": 5200},
+                {
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-17T06:49:23Z",
+                    "content": "how is stage 3 going?",
+                },
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 2300, "output_tokens": 500},
+            ]
+            tpath.write_text("\n".join(json.dumps(r) for r in rows_cross_turn) + "\n", encoding="utf-8")
+            from datetime import datetime, timezone
+
+            batch_start_ts = datetime(2026, 12, 17, 6, 45, 30, tzinfo=timezone.utc).timestamp()
+            # Without since_ts -> resets at 06:49:23Z (2,800)
+            self.assertEqual(
+                read_antigravity_turn_tokens(conversation_id=conv_id, app_data_dir=app_dir),
+                2800,
+            )
+            # With since_ts=06:45:30Z -> preserves 06:45:14Z initiating turn + mid-run check (19,200 + 2,800 = 22,000)
+            self.assertEqual(
+                read_antigravity_turn_tokens(
+                    conversation_id=conv_id,
+                    app_data_dir=app_dir,
+                    since_ts=batch_start_ts,
+                ),
+                22000,
+            )
+
+            # Restore baseline rows for TaskRecord test below
+            tpath.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
             # TaskRecord.to_full_dict uses Antigravity env vars to compute whole-turn percentage
             with mock.patch.dict(
                 os.environ,
