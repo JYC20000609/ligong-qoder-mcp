@@ -42,6 +42,7 @@ class TaskRecord:
     finished_at: float | None = None
     exit_code: int | None = None
     turns_completed: int = 0
+    tool_calls_completed: int = 0
     last_activity: str = "starting"
     last_assistant_text: str = ""
     progress_notes: list[str] = field(default_factory=list)
@@ -180,6 +181,8 @@ class TaskRecord:
             "estimated_prompt_tokens": est_prompt,
             "estimated_output_tokens": est_output,
         }
+        if self.tool_calls_completed > 0:
+            usage["tool_calls_completed"] = self.tool_calls_completed
         if self.status != "running" and not self._brain_turn_checked:
             self._brain_turn_tokens = read_antigravity_turn_tokens(since_ts=self.started_at)
             self._brain_turn_checked = True
@@ -190,6 +193,7 @@ class TaskRecord:
             estimated_prompt_tokens=est_prompt,
             estimated_output_tokens=est_output,
             diff_tokens=estimate_tokens(self.git_diff),
+            tool_calls_completed=self.tool_calls_completed,
             brain_turn_tokens=self._brain_turn_tokens,
         )
         if offload:

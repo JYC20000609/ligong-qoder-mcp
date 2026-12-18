@@ -125,6 +125,8 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
         record.turns_completed += 1
         activity, text, thinking, tools = _parse_assistant_event(obj)
         has_tools = bool(tools)
+        if has_tools:
+            record.tool_calls_completed += len(tools)
         if not trace_enabled():
             activity = "tool call" if has_tools else "assistant"
             tools, thinking, text = [], None, None
@@ -166,7 +168,11 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
     elif etype == "result":
         record.in_tool_call = False
         if isinstance(obj.get("num_turns"), int):
-            record.turns_completed = obj["num_turns"]
+            # When qodercli spawns internal parallel subagents (`Agent`), each subagent
+            # completion emits an intermediate `result` with a small `num_turns` (e.g. 1..3),
+            # and the final outer `result` only counts outer coordinator turns. Never shrink
+            # `turns_completed` below already-observed assistant/tool steps.
+            record.turns_completed = max(record.turns_completed, obj["num_turns"])
         res_text = obj.get("result")
         if (
             isinstance(res_text, str)

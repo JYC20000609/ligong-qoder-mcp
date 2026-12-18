@@ -726,6 +726,8 @@ class CodexBackend:
                 return True
 
             record.turns_completed += 1
+            if tools:
+                record.tool_calls_completed += len(tools)
             if not trace_enabled():
                 activity = "tool call" if tools else "assistant"
                 tools, thinking, text_for_trace = [], None, None

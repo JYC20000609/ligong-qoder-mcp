@@ -143,6 +143,7 @@ def _publish(record: TaskRecord, status: str) -> None:
                 "model": record.model,
                 "reasoning_effort": record.reasoning_effort,
                 "turns_completed": record.turns_completed,
+                "tool_calls_completed": record.tool_calls_completed,
                 "last_activity": record.last_activity,
                 "error": record.error,
                 "duration_seconds": round((record.finished_at or time.time()) - record.started_at, 2),

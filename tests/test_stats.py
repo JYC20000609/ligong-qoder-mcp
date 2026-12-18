@@ -464,6 +464,70 @@ class TestOffloadSummary(unittest.TestCase):
                 22000,
             )
 
+            # Prefix-cache cold-start spike after long idle in an old session (e.g. 466k input, 0 cache_read)
+            # must be discounted to realistic fresh input rather than distorting the turn denominator by 20x.
+            rows_cold_start = [
+                {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "earlier session work"},
+                {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 3000,
+                    "cache_read_tokens": 450000,
+                    "output_tokens": 1000,
+                },
+                {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "4.5h later question"},
+                {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 466377,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 752,
+                },
+                {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 2500,
+                    "cache_read_tokens": 466378,
+                    "output_tokens": 500,
+                },
+            ]
+            tpath.write_text("\n".join(json.dumps(r) for r in rows_cold_start) + "\n", encoding="utf-8")
+            # Discounted step 1: 3,500 + 752 = 4,252; step 2: 2,500 + 500 = 3,000 -> total 7,252
+            self.assertEqual(
+                read_antigravity_turn_tokens(conversation_id=conv_id, app_data_dir=app_dir),
+                7252,
+            )
+
+            # Subagent tool-call floor & monotonic turns_completed when qodercli spawns internal Agents
+            sub_rec = TaskRecord("q-sub", "cross-repo audit", "/r", "/r")
+            for _ in range(160):
+                _ingest_stream_line(
+                    sub_rec,
+                    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git grep foo"}}]}}',
+                )
+            # Intermediate & final `result` events with small outer `num_turns` must NOT shrink turns_completed
+            _ingest_stream_line(
+                sub_rec,
+                '{"type":"result","subtype":"success","num_turns":3,"usage":{"context_usage_ratio":0.1765},"result":"Audit complete"}',
+            )
+            self.assertEqual(sub_rec.turns_completed, 160)
+            self.assertEqual(sub_rec.tool_calls_completed, 160)
+            sub_rec.status = "completed"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "ANTIGRAVITY_CONVERSATION_ID": conv_id,
+                    "ANTIGRAVITY_APP_DATA_DIR": str(app_dir),
+                },
+                clear=False,
+            ):
+                os.environ.pop("LIGONG_DISABLE_BRAIN_CONTEXT", None)
+                sub_full = sub_rec.to_full_dict()
+                # 160 * 650 = 104,000 > outer 22,592 -> uses subagent_tool_floor (~70–80%+ realistic saving)
+                self.assertEqual(sub_full["usage"]["offload_source"], "subagent_tool_floor")
+                self.assertEqual(sub_full["usage"]["worker_tokens_est"], 160 * 650)
+                self.assertGreaterEqual(sub_full["usage"]["estimated_saving_pct"], 80)
+
             # Restore baseline rows for TaskRecord test below
             tpath.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 

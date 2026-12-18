@@ -70,6 +70,16 @@ def _parse_iso_epoch(raw: Any) -> float | None:
     return dt.timestamp()
 
 
+# Minimum context size (tokens) treated as a cold-start prefix-cache miss spike when
+# `cache_read_tokens == 0` in a session that already has prior history.
+COLD_START_CACHE_MISS_THRESHOLD_TOKENS = 50000
+COLD_START_ESTIMATED_FRESH_INPUT_TOKENS = 3500
+# Conservative floor of fresh context absorbed per executed worker tool call
+# (used when qodercli spawns internal `Agent` subagents whose tokens are omitted
+# from the outer coordinator thread's `context_usage_ratio`).
+TOKENS_PER_WORKER_TOOL_CALL = 650
+
+
 def read_antigravity_turn_tokens(
     *,
     conversation_id: str | None = None,
@@ -79,9 +89,15 @@ def read_antigravity_turn_tokens(
     """Read fresh (non-cached input + output) Brain tokens spent in the active Antigravity task turn.
 
     Uses `ANTIGRAVITY_CONVERSATION_ID` and `ANTIGRAVITY_APP_DATA_DIR` set by Antigravity so concurrent
-    windows never cross-talk. When `since_ts` (the task/batch start epoch) is provided, only explicit
-    user messages created *at or before* `since_ts` reset the turn anchor — preventing mid-run status
-    check messages from wiping out the initiating turn's token expenditure.
+    windows never cross-talk.
+    - When `since_ts` (the task/batch start epoch) is provided, only explicit user messages created
+      *at or before* `since_ts` reset the turn anchor — preventing mid-run status check messages from
+      wiping out the initiating turn's token expenditure.
+    - Discounts prefix-cache expiration cold-start spikes: after a long idle break in an existing
+      multi-turn session, the host's first `PLANNER_RESPONSE` may re-ingest 100k–500k historical
+      session context with `cache_read_tokens == 0`. That sunk session history is replaced with a
+      realistic per-step fresh input baseline (`COLD_START_ESTIMATED_FRESH_INPUT_TOKENS`) so historical
+      cache expiration does not distort the current turn's delegation saving ratio.
     """
     if os.environ.get("LIGONG_DISABLE_BRAIN_CONTEXT") == "1":
         return None
@@ -101,6 +117,8 @@ def read_antigravity_turn_tokens(
         return None
 
     turn_tokens = 0
+    prior_planner_steps = 0
+    max_seen_context = 0
     try:
         with transcript.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -118,12 +136,26 @@ def read_antigravity_turn_tokens(
                     if since_ts is None or step_ts is None or step_ts <= since_ts + 0.5:
                         turn_tokens = 0
                 elif obj.get("type") == "PLANNER_RESPONSE":
-                    inp = obj.get("input_tokens")
-                    out = obj.get("output_tokens")
-                    if isinstance(inp, int) and not isinstance(inp, bool) and inp > 0:
-                        turn_tokens += inp
-                    if isinstance(out, int) and not isinstance(out, bool) and out > 0:
-                        turn_tokens += out
+                    raw_inp = obj.get("input_tokens")
+                    raw_out = obj.get("output_tokens")
+                    raw_cache = obj.get("cache_read_tokens")
+                    inp = raw_inp if isinstance(raw_inp, int) and not isinstance(raw_inp, bool) and raw_inp > 0 else 0
+                    out = raw_out if isinstance(raw_out, int) and not isinstance(raw_out, bool) and raw_out > 0 else 0
+                    cache = raw_cache if isinstance(raw_cache, int) and not isinstance(raw_cache, bool) and raw_cache > 0 else 0
+
+                    if (
+                        cache == 0
+                        and inp >= COLD_START_CACHE_MISS_THRESHOLD_TOKENS
+                        and prior_planner_steps > 0
+                        and max_seen_context >= COLD_START_CACHE_MISS_THRESHOLD_TOKENS // 2
+                    ):
+                        effective_inp = COLD_START_ESTIMATED_FRESH_INPUT_TOKENS
+                    else:
+                        effective_inp = inp
+
+                    turn_tokens += effective_inp + out
+                    prior_planner_steps += 1
+                    max_seen_context = max(max_seen_context, inp + cache)
     except OSError:
         return None
     return turn_tokens if turn_tokens > 0 else None
@@ -198,16 +230,26 @@ def compute_offload_summary(
     estimated_prompt_tokens: int = 0,
     estimated_output_tokens: int = 0,
     diff_tokens: int = 0,
+    tool_calls_completed: int = 0,
     brain_turn_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Estimate worker-absorbed tokens vs boundary tokens exchanged with the Brain."""
     reported_total = max(0, int(reported_input_tokens)) + max(0, int(reported_output_tokens))
+    tool_floor = max(0, int(tool_calls_completed)) * TOKENS_PER_WORKER_TOOL_CALL
     if reported_total > 0:
         worker_tokens = reported_total
         source = "reported"
     elif context_usage_ratio > 0:
-        worker_tokens = round(float(context_usage_ratio) * CONTEXT_WINDOW_TOKENS)
-        source = "context_ratio"
+        ratio_est = round(float(context_usage_ratio) * CONTEXT_WINDOW_TOKENS)
+        if tool_floor > ratio_est:
+            worker_tokens = tool_floor
+            source = "subagent_tool_floor"
+        else:
+            worker_tokens = ratio_est
+            source = "context_ratio"
+    elif tool_floor > 0:
+        worker_tokens = tool_floor
+        source = "subagent_tool_floor"
     else:
         return {}
     boundary_tokens = (
@@ -293,9 +335,18 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         reported_out = int(entry.get("reported_output_tokens") or 0)
         estimated_prompt = int(entry.get("estimated_prompt_tokens") or 0)
         estimated_output = int(entry.get("estimated_output_tokens") or 0)
+        tool_calls = int(entry.get("tool_calls_completed") or 0)
         ratio = float(entry.get("context_usage_ratio") or 0.0)
         if ratio > 0:
-            estimated_context = int(ratio * CONTEXT_WINDOW_TOKENS)
+            estimated_context = max(
+                int(ratio * CONTEXT_WINDOW_TOKENS),
+                tool_calls * TOKENS_PER_WORKER_TOOL_CALL,
+            )
+        elif tool_calls > 0:
+            estimated_context = max(
+                estimated_prompt + estimated_output,
+                tool_calls * TOKENS_PER_WORKER_TOOL_CALL,
+            )
         else:
             estimated_context = estimated_prompt + estimated_output
 
