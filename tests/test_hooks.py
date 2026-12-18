@@ -100,6 +100,76 @@ class TestHooks(unittest.TestCase):
                 )
             )
 
+    def test_pre_tool_use_prefixes_ligong_run_command_summary_only_when_needed(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            # 1) Long summary with trailing "via Ligong" gets moved to front `⚡ Ligong: ...`
+            p_rewrite = {
+                "hookEventName": "PreToolUse",
+                "cwd": "/work/app",
+                "workspacePaths": ["/work/app"],
+                "toolCall": {
+                    "id": "c1",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": 'ligong run --cwd /work/app "Implement feature"',
+                        "toolSummary": "Implement zero-arg TLS-inheriting API in repo via Ligong",
+                    },
+                },
+            }
+            res = dispatch_hook_payload(p_rewrite, home_dir=home, env={})
+            self.assertEqual(res.get("decision"), "allow")
+            self.assertEqual(
+                res.get("overwrite"),
+                {"toolSummary": "⚡ Ligong: Implement zero-arg TLS-inheriting API in repo"},
+            )
+
+            # 2) Already prefixed with Ligong -> untouched ({})
+            p_already = {
+                "hookEventName": "PreToolUse",
+                "cwd": "/work/app",
+                "workspacePaths": ["/work/app"],
+                "toolCall": {
+                    "id": "c2",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "LIGONG_RUNS_DIR=/tmp/x ligong batch --cwd /work/app --tasks-file t.json",
+                        "toolSummary": "⚡ Ligong: 3-way parallel review",
+                    },
+                },
+            }
+            self.assertEqual(dispatch_hook_payload(p_already, home_dir=home, env={}), {})
+
+            # 3) Normal non-ligong commands or python heredocs mentioning "ligong run" -> untouched ({})
+            p_heredoc = {
+                "hookEventName": "PreToolUse",
+                "cwd": "/work/app",
+                "workspacePaths": ["/work/app"],
+                "toolCall": {
+                    "id": "c3",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "python3 - <<'PY'\nligong run --cwd /tmp 'not a shell cmd'\nPY",
+                        "toolSummary": "Run quick Python check",
+                    },
+                },
+            }
+            self.assertEqual(dispatch_hook_payload(p_heredoc, home_dir=home, env={}), {})
+            p_status = {
+                "hookEventName": "PreToolUse",
+                "cwd": "/work/app",
+                "workspacePaths": ["/work/app"],
+                "toolCall": {
+                    "id": "c4",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "ligong mode",
+                        "toolSummary": "Check ligong mode",
+                    },
+                },
+            }
+            self.assertEqual(dispatch_hook_payload(p_status, home_dir=home, env={}), {})
+
     def test_pre_invocation_silent_on_small_atomic_turns(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

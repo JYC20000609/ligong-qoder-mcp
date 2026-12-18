@@ -40,7 +40,7 @@ ANTIGRAVITY_GEMINI_RULE = """\
   2. **Scouter (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: cross-module or multi-repo/branch audits, PR/codebase/config reviews, and large log/database/metric analysis (pass `--output-dir <empty_dir>` when writing persistent reports).
   3. **Builder (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate multi-file implementation, refactoring, unit/integration test & CI/lint fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) — even if Brain already read the files during planning.
   4. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code exploration, analysis, or implementation — always route to `ligong`.
-- **Run**: Single → `run_command(WaitMsBeforeAsync=500)` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `--backend codex` only for cross-model review; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
+- **Run**: Single → `run_command(WaitMsBeforeAsync=500, toolSummary="⚡ Ligong: <task>")` with `ligong run --cwd <dir> --worktree-name <slug> "<spec>"` (or `--read-only` / `--no-worktree`; `--backend codex` only for cross-model review; `ligong start` + `ligong wait <task_id>` for extra-long detached jobs). Parallel/multi-part → `ligong batch --cwd <dir> --tasks-file <file>`. Always prefix delegated `toolSummary` / active `update_steps` item with `⚡ Ligong:` so background UI shows Ligong at a glance. ZERO polling/timers; NEVER pass short `--timeout`; never delegate heavy native builds. Land via `ligong merge <task_id>` (or `ligong clean <task_id> --force`).
 - **Stall Escalation**: if a worker stalls (`turns_completed == 0`), drifts off-spec, or still fails after 1 `resume_hint` pass, stop retrying and escalate back to Brain immediately.
 - **Footer (ONLY when `ligong` was used)**: end reply with `---` + 1 compact badge line:
   `` **`⚡ LIGONG · 并发`** `Qwen4-Max · 3路 22轮/48s · 本轮省 ~38.1k tok (~62%)` — <具体列出 Ligong 负责的模块/文件/产物与大脑复核结论，20–50字> · [trace](file://<progress_file>) ``
@@ -372,7 +372,7 @@ def _build_antigravity_hooks_json(hook_cmd: str, *, enabled: bool = True) -> str
             "enabled": enabled,
             "PreToolUse": [
                 {
-                    "matcher": "invoke_subagent",
+                    "matcher": "invoke_subagent|run_command",
                     "hooks": [
                         {
                             "type": "command",

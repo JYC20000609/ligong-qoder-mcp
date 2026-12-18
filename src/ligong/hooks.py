@@ -44,6 +44,11 @@ _REMOTE_OR_EXTERNAL_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:ssh|sshpass|scp|rsync|curl|kubectl|helm|terraform|ansible)\b"
 )
 _LIGONG_CMD_RE = re.compile(r"(?:^|[\s/;&|(])ligong(?:-mcp)?(?:\s|$)")
+_LIGONG_EXEC_SUBCMD_RE = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s;|&]+)\s+)*"
+    r"(?:[\w./~-]+/)?ligong\s+(?:run|batch|start|wait)\b"
+)
+_LIGONG_SUMMARY_PREFIX_RE = re.compile(r"^\s*(?:[⚡🛠️🔍📊]\s*)?ligong\b", re.IGNORECASE)
 _SCOPE_START = "<!-- LIGONG_SCOPE_START -->"
 _SCOPE_END = "<!-- LIGONG_SCOPE_END -->"
 _QUOTED_TOKEN_RE = re.compile(r"`([^`\n]{2,120})`")
@@ -289,27 +294,64 @@ def _state_file_for_payload(payload: dict[str, Any]) -> Path | None:
     return None
 
 
+def _is_ligong_worker_invocation(cmd: str) -> bool:
+    """Return True if a shell command invokes `ligong run|batch|start|wait` at command start."""
+    # Check each top-level statement before any heredoc body (`<<`)
+    head = cmd.split("<<", 1)[0]
+    for seg in re.split(r"(?:&&|\|\||;|\n)", head):
+        if _LIGONG_EXEC_SUBCMD_RE.match(seg):
+            return True
+    return False
+
+
+def _prefix_ligong_tool_summary(summary: str) -> str | None:
+    """Ensure `toolSummary` starts with `⚡ Ligong: ` so narrow UI popovers never truncate it away."""
+    clean = summary.strip()
+    if _LIGONG_SUMMARY_PREFIX_RE.match(clean):
+        return None
+    # Strip trailing "via Ligong" / "(Ligong)" to avoid awkward duplication after prefixing
+    clean = re.sub(r"\s+(?:via|using|with)\s+ligong\s*$", "", clean, flags=re.IGNORECASE).strip()
+    clean = re.sub(r"\s*\(ligong\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+    return f"⚡ Ligong: {clean}" if clean else "⚡ Ligong worker task"
+
+
 def handle_pre_tool_use(
     payload: dict[str, Any],
     *,
     home_dir: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Intercept built-in code/research subagents and redirect to `ligong`."""
+    """Intercept built-in code/research subagents and prefix `ligong` background task titles."""
+    tool_call = payload.get("toolCall")
+    if not isinstance(tool_call, dict):
+        return {}
+    tool_name = str(tool_call.get("name") or "").strip().lower()
+    args = _parse_tool_args(tool_call)
+
+    # Always make explicit `ligong run/batch/start/wait` calls visibly labeled at the start of
+    # `toolSummary` (even in excluded workspaces when the user explicitly asked for ligong).
+    if tool_name == "run_command":
+        env_map = env if env is not None else os.environ
+        if env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() in {"1", "true", "yes"}:
+            return {}
+        cmd = str(args.get("CommandLine") or "")
+        if _is_ligong_worker_invocation(cmd):
+            new_summary = _prefix_ligong_tool_summary(str(args.get("toolSummary") or ""))
+            if new_summary is not None:
+                return {
+                    "decision": "allow",
+                    "overwrite": {"toolSummary": new_summary},
+                }
+        return {}
+
     cwd = str(payload.get("cwd") or "")
     workspaces = payload.get("workspacePaths")
     ws_list = workspaces if isinstance(workspaces, list) else []
     if is_excluded_workspace(cwd, ws_list, home_dir=home_dir, env=env):
         return {}
 
-    tool_call = payload.get("toolCall")
-    if not isinstance(tool_call, dict):
-        return {}
-    tool_name = str(tool_call.get("name") or "").strip().lower()
     if tool_name != "invoke_subagent":
         return {}
-
-    args = _parse_tool_args(tool_call)
     sub_type = str(args.get("TypeName") or args.get("type_name") or "").strip().lower()
     if sub_type in _ALLOWED_SUBAGENT_TYPES:
         return {}
