@@ -321,10 +321,15 @@ def handle_pre_tool_use(
     home_dir: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Intercept built-in code/research subagents and prefix `ligong` background task titles."""
+    """Intercept built-in code/research subagents and prefix `ligong` background task titles.
+
+    NOTE: Always return an explicit `{"decision": "allow"}` on allow paths — Antigravity plugins
+    require a non-empty `decision` field in `PreToolUse` JSON responses (`{}` denies).
+    """
+    allow: dict[str, Any] = {"decision": "allow"}
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict):
-        return {}
+        return allow
     tool_name = str(tool_call.get("name") or "").strip().lower()
     args = _parse_tool_args(tool_call)
 
@@ -333,7 +338,7 @@ def handle_pre_tool_use(
     if tool_name == "run_command":
         env_map = env if env is not None else os.environ
         if env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() in {"1", "true", "yes"}:
-            return {}
+            return allow
         cmd = str(args.get("CommandLine") or "")
         if _is_ligong_worker_invocation(cmd):
             new_summary = _prefix_ligong_tool_summary(str(args.get("toolSummary") or ""))
@@ -342,25 +347,25 @@ def handle_pre_tool_use(
                     "decision": "allow",
                     "overwrite": {"toolSummary": new_summary},
                 }
-        return {}
+        return allow
 
     cwd = str(payload.get("cwd") or "")
     workspaces = payload.get("workspacePaths")
     ws_list = workspaces if isinstance(workspaces, list) else []
     if is_excluded_workspace(cwd, ws_list, home_dir=home_dir, env=env):
-        return {}
+        return allow
 
     if tool_name != "invoke_subagent":
-        return {}
+        return allow
     sub_type = str(args.get("TypeName") or args.get("type_name") or "").strip().lower()
     if sub_type in _ALLOWED_SUBAGENT_TYPES:
-        return {}
+        return allow
 
     # Allow explicit benchmark/test subagent trials when clearly marked in Prompt/Role
     prompt_text = str(args.get("Prompt") or "")
     role_text = str(args.get("Role") or "")
     if "BENCHMARK TRIAL" in prompt_text or "BENCHMARK" in role_text.upper():
-        return {}
+        return allow
 
     return {
         "decision": "deny",

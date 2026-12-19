@@ -234,7 +234,10 @@ class TestSetupBrain(unittest.TestCase):
                     "args": {"TypeName": "research", "Prompt": "Find bugs"},
                 },
             }
-            self.assertEqual(dispatch_hook_payload(sub_payload, home_dir=home, env={}), {})
+            self.assertEqual(
+                dispatch_hook_payload(sub_payload, home_dir=home, env={}),
+                {"decision": "allow"},
+            )
 
             # Turn ON globally again -> restores full Phase-0 rules & active hooks
             on_res = set_global_mode(True, home_dir=home, env={})
@@ -254,6 +257,13 @@ class TestSetupBrain(unittest.TestCase):
                 dispatch_hook_payload(sub_payload, home_dir=home, env={}).get("decision"),
                 "deny",
             )
+
+    def test_vscode_dry_run(self) -> None:
+        res = setup_brain("vscode", dry_run=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["brain"], "vscode")
+        self.assertTrue(res["dry_run"])
+        self.assertIn(".vsix", res["vsix"])
 
 
 if __name__ == "__main__":

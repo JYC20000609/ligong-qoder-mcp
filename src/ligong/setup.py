@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -28,7 +29,7 @@ QODER_WORKER_END = "<!-- QODER_WORKER_END -->"
 LIGONG_MCP_START = "# LIGONG_MCP_START"
 LIGONG_MCP_END = "# LIGONG_MCP_END"
 
-SUPPORTED_BRAINS = ("antigravity", "codex", "claude")
+SUPPORTED_BRAINS = ("antigravity", "codex", "claude", "vscode")
 
 ANTIGRAVITY_PLUGIN_NAME = "ligong-orchestrator"
 
@@ -658,6 +659,8 @@ def setup_brain(
         files.append(
             upsert_marked_block(home / ".claude" / "CLAUDE.md", CLAUDE_RULE, dry_run=dry_run)
         )
+    elif brain == "vscode":
+        return setup_vscode_extension(dry_run=dry_run)
 
     return {
         "ok": True,
@@ -667,4 +670,55 @@ def setup_brain(
         "dry_run": dry_run,
         "home_dir": str(home),
         "files": files,
+    }
+
+
+def setup_vscode_extension(*, dry_run: bool = False) -> dict[str, Any]:
+    """Package and install the bundled `vscode-ligong` status bar extension into VS Code / Cursor."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    ext_dir = repo_root / "vscode-ligong"
+    packager = ext_dir / "scripts" / "package_vsix.py"
+    if not packager.is_file():
+        raise ValueError(f"Bundled VS Code extension not found at {ext_dir}")
+
+    pkg = json.loads((ext_dir / "package.json").read_text(encoding="utf-8"))
+    vsix_path = ext_dir / f"{pkg['name']}-{pkg['version']}.vsix"
+
+    editors: list[dict[str, Any]] = []
+    for cli_name in ("code", "cursor", "windsurf", "codium"):
+        cli_bin = shutil.which(cli_name)
+        if cli_bin:
+            editors.append({"editor": cli_name, "bin": cli_bin, "installed": False})
+
+    if dry_run:
+        return {
+            "ok": True,
+            "brain": "vscode",
+            "dry_run": True,
+            "vsix": str(vsix_path),
+            "editors": editors,
+        }
+
+    import sys
+
+    subprocess.run([sys.executable, str(packager), str(vsix_path)], check=True, capture_output=True, text=True)
+
+    for item in editors:
+        proc = subprocess.run(
+            [item["bin"], "--install-extension", str(vsix_path), "--force"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        item["installed"] = proc.returncode == 0
+        if proc.returncode != 0:
+            item["error"] = (proc.stderr or proc.stdout).strip()
+
+    return {
+        "ok": True,
+        "brain": "vscode",
+        "dry_run": False,
+        "vsix": str(vsix_path),
+        "editors": editors,
     }

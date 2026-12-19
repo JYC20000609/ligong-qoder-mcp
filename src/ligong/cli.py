@@ -1086,9 +1086,13 @@ def build_parser() -> argparse.ArgumentParser:
     # ligong setup
     p_setup = sub.add_parser(
         "setup",
-        help="Install/refresh the Ligong worker rules and runtime hooks for a Brain (antigravity/codex/claude).",
+        help="Install/refresh Ligong rules, runtime hooks, or the VS Code status bar extension (antigravity/codex/claude/vscode).",
     )
-    p_setup.add_argument("brain", choices=["antigravity", "codex", "claude"], help="Target brain to configure.")
+    p_setup.add_argument(
+        "brain",
+        choices=["antigravity", "codex", "claude", "vscode"],
+        help="Target brain or editor integration to configure.",
+    )
     p_setup.add_argument("--with-mcp", action="store_true", help="Also configure the ligong MCP server (codex).")
     p_setup.add_argument(
         "--no-hooks",

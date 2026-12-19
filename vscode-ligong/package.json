@@ -1,0 +1,109 @@
+{
+  "name": "ligong-statusbar",
+  "displayName": "Ligong (力工) — Worker Status & Switch",
+  "description": "Playful, zero-overhead status bar capsule & live progress popover for Ligong (力工): 1-click ON/OFF mode switch, animated active worker pulse, live trace viewer, and worktree merge/clean shortcuts.",
+  "version": "0.2.0",
+  "publisher": "qianxunslimg",
+  "icon": "media/icon.png",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qianxunslimg/ligong-qoder-mcp"
+  },
+  "engines": {
+    "vscode": ">=1.85.0"
+  },
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "ligong",
+    "qoder",
+    "codex",
+    "agent",
+    "orchestrator",
+    "statusbar"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "ligong.quickMenu",
+        "title": "Ligong: Open Control Capsule",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.toggleMode",
+        "title": "Ligong: Toggle Auto-Delegation (ON / OFF)",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.turnOn",
+        "title": "Ligong: Enable Auto-Delegation (Quota-Saver Mode)",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.turnOff",
+        "title": "Ligong: Pause Auto-Delegation (Brain-Direct Turbo Mode)",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.watchTerminal",
+        "title": "Ligong: Watch Live Stream in Terminal",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.openProgress",
+        "title": "Ligong: Open Task Progress Trace",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.mergeJob",
+        "title": "Ligong: Merge Task Worktree",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.cleanJob",
+        "title": "Ligong: Clean Task Worktree",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.stopJob",
+        "title": "Ligong: Stop Detached Worker",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.showStats",
+        "title": "Ligong: Show Token & Workload Stats",
+        "category": "Ligong"
+      }
+    ],
+    "configuration": {
+      "title": "Ligong (力工)",
+      "properties": {
+        "ligong.binaryPath": {
+          "type": "string",
+          "default": "ligong",
+          "description": "Path to the `ligong` CLI executable (falls back to `~/.local/bin/ligong` if not on PATH)."
+        },
+        "ligong.showTodaySavingsInStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show today's estimated offloaded context tokens on the status bar capsule when idle."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "python3 ./scripts/package_vsix.py"
+  }
+}

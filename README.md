@@ -336,6 +336,7 @@ ligong stats --stats-file /path/to/stats.jsonl
 | **Antigravity** | `ligong setup antigravity`<br/>`ligong setup antigravity --no-hooks` | `~/.gemini/GEMINI.md`（Phase 0 默认委派规则）+ `~/.gemini/config/skills/qoder-worker/SKILL.md` + `~/.gemini/config/plugins/ligong-orchestrator/`（`hooks.json` 运行时拦截内置子代理 & 防长会话失忆提醒） | `ligong stats --brain antigravity` |
 | **VS Code Codex / Codex CLI** | `ligong setup codex`<br/>`ligong setup codex --with-mcp` | `~/.codex/AGENTS.md` + `~/.codex/skills/qoder-worker/SKILL.md`（`--with-mcp` 额外写入 `~/.codex/config.toml`） | `ligong stats --brain codex` |
 | **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
+| **VS Code / Cursor 状态栏** | `ligong setup vscode` | 零依赖打包并安装 `vscode-ligong` 状态栏胶囊插件（`⚡ 待命` / `🏃 搬砖中` / `☕ 摸鱼 OFF` + 悬浮控制台） | 悬停 / 点击胶囊直达 |
 
 ### 全局一键开关（配额充裕 vs 省额度模式切换）
 
@@ -402,6 +403,7 @@ ligong-qoder-mcp/
 ├── README.md                # 项目文档
 ├── assets/
 │   └── logo.svg             # 矢量项目 Logo
+├── vscode-ligong/           # 零依赖 VS Code / Cursor 状态栏胶囊插件（实时搬砖动画、悬停控制台、一键 ON/OFF）
 ├── benchmarks/
 │   ├── real_eval.py         # 真实 3 场景端到端 Worker 评测脚本（耗时 / 并发重叠 / 结构化质量验收）
 │   └── live_brain_tokens.py # 主模型真实计费 Token 配对对照基准与复核脚本

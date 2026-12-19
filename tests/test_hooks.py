@@ -52,7 +52,10 @@ class TestHooks(unittest.TestCase):
                     "args": {"TypeName": "image-generator", "Prompt": "Draw logo"},
                 },
             }
-            self.assertEqual(dispatch_hook_payload(img_payload, home_dir=home, env={}), {})
+            self.assertEqual(
+                dispatch_hook_payload(img_payload, home_dir=home, env={}),
+                {"decision": "allow"},
+            )
 
             # Excluded via LIGONG_EXCLUDE_PATHS
             blocked_payload = {
@@ -71,7 +74,7 @@ class TestHooks(unittest.TestCase):
                     home_dir=home,
                     env={"LIGONG_EXCLUDE_PATHS": "/work/personal"},
                 ),
-                {},
+                {"decision": "allow"},
             )
 
             # Excluded via optional `<!-- LIGONG_SCOPE_START -->` block in ~/.gemini/GEMINI.md
@@ -124,7 +127,7 @@ class TestHooks(unittest.TestCase):
                 {"toolSummary": "⚡ Ligong: Implement zero-arg TLS-inheriting API in repo"},
             )
 
-            # 2) Already prefixed with Ligong -> untouched ({})
+            # 2) Already prefixed with Ligong -> explicit allow without overwrite
             p_already = {
                 "hookEventName": "PreToolUse",
                 "cwd": "/work/app",
@@ -138,9 +141,12 @@ class TestHooks(unittest.TestCase):
                     },
                 },
             }
-            self.assertEqual(dispatch_hook_payload(p_already, home_dir=home, env={}), {})
+            self.assertEqual(
+                dispatch_hook_payload(p_already, home_dir=home, env={}),
+                {"decision": "allow"},
+            )
 
-            # 3) Normal non-ligong commands or python heredocs mentioning "ligong run" -> untouched ({})
+            # 3) Normal non-ligong commands or python heredocs mentioning "ligong run" -> explicit allow without overwrite
             p_heredoc = {
                 "hookEventName": "PreToolUse",
                 "cwd": "/work/app",
@@ -154,7 +160,10 @@ class TestHooks(unittest.TestCase):
                     },
                 },
             }
-            self.assertEqual(dispatch_hook_payload(p_heredoc, home_dir=home, env={}), {})
+            self.assertEqual(
+                dispatch_hook_payload(p_heredoc, home_dir=home, env={}),
+                {"decision": "allow"},
+            )
             p_status = {
                 "hookEventName": "PreToolUse",
                 "cwd": "/work/app",
@@ -168,7 +177,10 @@ class TestHooks(unittest.TestCase):
                     },
                 },
             }
-            self.assertEqual(dispatch_hook_payload(p_status, home_dir=home, env={}), {})
+            self.assertEqual(
+                dispatch_hook_payload(p_status, home_dir=home, env={}),
+                {"decision": "allow"},
+            )
 
     def test_pre_invocation_silent_on_small_atomic_turns(self) -> None:
         with tempfile.TemporaryDirectory() as d:

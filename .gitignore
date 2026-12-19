@@ -5,3 +5,5 @@ __pycache__/
 .qoder-worktrees/
 dist/
 *.egg-info/
+*.vsix
+vscode-ligong/node_modules/
