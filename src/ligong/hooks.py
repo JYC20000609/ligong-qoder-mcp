@@ -371,10 +371,11 @@ def handle_pre_tool_use(
         "decision": "deny",
         "reason": (
             "[Ligong Policy] Do not spawn built-in subagents (`research` / `self`) — they consume "
-            "primary Brain quota. Delegate via `run_command(WaitMsBeforeAsync=500)` using:\n"
-            "- Read-only scouting / code & PR review / log & DB analysis: `ligong run --cwd <dir> --read-only \"<spec>\"` (add `--output-dir <dir>` for persistent reports)\n"
-            "- Implementation / refactoring / test-fix loops: `ligong run --cwd <dir> --worktree-name <slug> \"<spec>\"`\n"
-            "- Parallel multi-module work: `ligong batch --cwd <dir> --tasks-file <file>`"
+            "primary Brain quota. Delegate via `run_command(WaitMsBeforeAsync=500)` (never pass `-m`/`--reasoning-effort` unless user asked):\n"
+            "- Pin exact file paths, symbol/line anchors, scope boundaries, and 1 verification command in `<spec>` to skip blind search.\n"
+            "- ≥4 repos/modules, ≥6 files across dirs, or ≥3 independent angles → MUST shard into 2-4 parallel tasks via `ligong batch --cwd <dir> --tasks-file <file> --concurrency 4`.\n"
+            "- Single bounded scouting/review/analysis: `ligong run --cwd <dir> --read-only \"<spec>\"` (add `--output-dir <dir>` for persistent reports)\n"
+            "- Single bounded coding/test-fix task: `ligong run --cwd <dir> --worktree-name <slug> \"<spec>\"`"
         ),
     }
 
@@ -425,8 +426,9 @@ def handle_pre_invocation(
                         "systemMessage": (
                             "[Ligong Phase-0 Gate] Long-session reminder — classify before acting: "
                             "keep atomic edits, clarifying Qs, architecture decisions, and live external/remote ops on Brain; "
-                            "MUST delegate multi-module/repo scouting, code/PR reviews, log/data analysis + report drafting (`ligong run --read-only`), "
-                            "and clear multi-file implementation or test/CI fix loops (`ligong run` / `ligong batch`)."
+                            "MUST delegate multi-module/repo scouting, code/PR reviews, log/data analysis + report drafting (`--read-only`), "
+                            "and clear multi-file implementation or test/CI fix loops. "
+                            "For speed: pin exact file/symbol coordinates + scope boundaries in `<spec>`, and shard ≥4 repos/modules or ≥3 angles into `ligong batch --concurrency 4`."
                         )
                     }
                 }
@@ -464,7 +466,8 @@ def handle_pre_invocation(
                         f"[Ligong Agent-Usage Reminder] Detected {detail} executed directly on Brain in this turn without `ligong`. "
                         "If remaining work involves multi-file edits, test/lint/CI fix loops, cross-repo/module auditing, "
                         "or dataset/log analysis & report generation, hand off the rest via `ligong run` or `ligong batch` now "
-                        "(ignore if finishing a small inline tweak or live external operation)."
+                        "(pin exact file paths/lines you already found into `<spec>`, and use `ligong batch` if ≥4 modules/repos or ≥3 angles; "
+                        "ignore if finishing a small inline tweak or live external operation)."
                     )
                 }
             }

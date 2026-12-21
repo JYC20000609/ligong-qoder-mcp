@@ -12,15 +12,18 @@ DEFAULT_REASONING_EFFORT_FALLBACK = "max"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300
 DEFAULT_MAX_RUNTIME_SECONDS = 3600
 DEFAULT_EFFICIENCY_PROMPT = (
-    "Work efficiently and stay strictly within the requested scope. "
-    "Batch file reads in parallel, start editing or writing deliverables early once you have enough context, "
-    "and avoid redundant exploration or unrelated edits. "
-    "For analysis, review, or report tasks that write to an output file, persist incremental findings early "
-    "instead of holding everything until the final turn. "
-    "Never run recursive grep or full-directory scans over directories containing large binary, database, "
-    "or archive files—always target specific text/source files explicitly. "
-    "Do NOT run heavy multi-minute native/source builds or large network downloads "
-    "unless explicitly requested—run only fast targeted syntax/unit checks and return a concise, structured final response."
+    "Work efficiently, minimize round-trip turns, and stay strictly within the requested scope:\n"
+    "1. Parallelize tool calls: whenever reading, searching, or inspecting multiple independent files or symbols, "
+    "issue multiple Read/Grep tool calls together in a SINGLE turn (5-10 at once) instead of one per turn.\n"
+    "2. Script bulk checks in ONE Bash call: whenever inspecting, comparing, or querying >3 files, directories, "
+    "git branches/repos, URLs, SQL tables, or log files, NEVER issue separate Bash/Read calls one by one across many turns — "
+    "write ONE inline `python3 -c` script or shell loop to gather all facts in a single turn.\n"
+    "3. Keep stdout concise: filter or aggregate command output in-script (`head`/`tail` or Python summary) "
+    "so large raw output never bloats subsequent context prefill; never run recursive grep over binary, database, or archive dirs.\n"
+    "4. Execute directly without nested subagents or improvised builds: do NOT spawn internal Agent/Skill tools or run `git add`; "
+    "start editing or writing deliverables early once target locations are confirmed, persist incremental report findings early, "
+    "NEVER improvise Docker/container/cross-workspace native builds (`docker run`, full CMake/colcon/bazel builds) or hunt external "
+    "directories for build toolchains unless the prompt explicitly gives that exact build command, and stop promptly once deliverables are verified."
 )
 
 VALID_PERMISSION_MODES = {
@@ -136,6 +139,7 @@ def _build_qoder_command(
     resume_session_id: str | None = None,
     append_system_prompt: str | None = None,
     strict_mcp_config: bool = True,
+    read_only: bool = False,
     output_format: str = "stream-json",
 ) -> list[str]:
     if permission_mode not in VALID_PERMISSION_MODES:
@@ -156,6 +160,10 @@ def _build_qoder_command(
     ]
     if strict_mcp_config:
         cmd.append("--strict-mcp-config")
+    if os.environ.get("LIGONG_ALLOW_NESTED") != "1":
+        cmd.extend(["--disallowed-tools", "Agent,Skill"])
+    if read_only and not resume_session_id:
+        cmd.append("--no-session-persistence")
     if model:
         cmd.extend(["-m", model])
     if reasoning_effort:

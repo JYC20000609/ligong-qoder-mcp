@@ -64,6 +64,7 @@ class QoderBackend:
             resume_session_id=resume_session_id,
             append_system_prompt=append_system_prompt,
             strict_mcp_config=strict_mcp_config,
+            read_only=read_only,
             output_format="stream-json",
         )
 

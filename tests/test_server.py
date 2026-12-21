@@ -76,6 +76,9 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertIn("-o", cmd)
         self.assertIn("stream-json", cmd)
         self.assertIn("--strict-mcp-config", cmd)
+        self.assertIn("--disallowed-tools", cmd)
+        self.assertIn("Agent,Skill", cmd)
+        self.assertNotIn("--no-session-persistence", cmd)
         self.assertIn("-m", cmd)
         self.assertIn("Qwen4-Max", cmd)
         self.assertIn("--reasoning-effort", cmd)
@@ -83,6 +86,9 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertIn("-r", cmd)
         self.assertIn("sess-123", cmd)
         self.assertEqual(cmd[-2:], ["--", "Add unit tests"])
+
+        ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
+        self.assertIn("--no-session-persistence", ro_cmd)
 
     def test_build_qoder_command_invalid_permission_mode(self) -> None:
         with self.assertRaises(ValueError):
