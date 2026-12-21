@@ -2,7 +2,7 @@
   "name": "ligong-statusbar",
   "displayName": "Ligong (力工) — Worker Studio & Status",
   "description": "Zero-terminal, flicker-free Worker Studio for Ligong (力工): 1-click ON/OFF, instant Qoder/Codex model & effort switcher, in-panel live thinking stream, animated worker desks, and per-model telemetry.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",

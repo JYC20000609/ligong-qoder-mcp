@@ -323,6 +323,30 @@ function saveModelsCache(modelsCacheFile, models) {
   });
 }
 
+// Instant (<1ms) zero-subprocess cooperative stop: writes `<runsDir>/<taskId>/stop.request`
+// which `engine.py` polls every 0.5s, triggering SIGINT -> preserving all written files & git_diff!
+function requestGracefulStop(runsDir, taskId) {
+  if (!taskId || !TASK_ID_RE.test(taskId)) {
+    return { ok: false, error: "无效的任务 ID" };
+  }
+  const jobDir = path.join(runsDir, taskId);
+  try {
+    if (!fs.existsSync(jobDir) || fs.lstatSync(jobDir).isSymbolicLink()) {
+      return { ok: false, error: `未找到任务目录: ${taskId}` };
+    }
+    if (fs.existsSync(path.join(jobDir, "result.json"))) {
+      return { ok: true, alreadyDone: true, status: "completed" };
+    }
+    atomicWriteJson(path.join(jobDir, "stop.request"), {
+      task_id: taskId,
+      requested_at: Math.round(Date.now()) / 1000,
+    });
+    return { ok: true, status: "stopping" };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
 function entryTokens(obj) {
   const reported = Number(obj.reported_input_tokens || 0) + Number(obj.reported_output_tokens || 0);
   const toolFloor = Number(obj.tool_calls_completed || 0) * TOKENS_PER_WORKER_TOOL_CALL;
@@ -766,6 +790,7 @@ module.exports = {
   readSnapshot,
   readStatsLedger,
   readWorkerPreferences,
+  requestGracefulStop,
   resolvePaths,
   saveModelsCache,
   writeWorkerPreferences,

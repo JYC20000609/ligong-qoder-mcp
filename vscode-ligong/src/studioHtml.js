@@ -403,6 +403,7 @@ function buildStudioHtml(nonce) {
             <button class="seg-btn" data-filter="tool">🔧工具</button>
           </div>
           <div class="btn-group">
+            <button class="mini-btn danger hidden" id="stopStreamTaskBtn" title="优雅停机：保留已写好的全部代码并立即交回主脑">🛑 收工</button>
             <button class="mini-btn" id="openStreamTraceBtn" title="在编辑器标签页打开完整 Markdown Trace">📄 Trace</button>
             <button class="mini-btn" id="closeStreamBtn" title="收起实时流">✕</button>
           </div>
@@ -651,6 +652,30 @@ function buildStudioHtml(nonce) {
     }
   });
 
+  const stopStreamBtn = document.getElementById('stopStreamTaskBtn');
+  stopStreamBtn.addEventListener('click', () => {
+    if (!selectedStreamTaskId) return;
+    const key = 'stop:' + selectedStreamTaskId;
+    if (busyJobOps.has(key)) return;
+    if (!pendingConfirms.has(key)) {
+      stopStreamBtn.classList.add('confirm');
+      stopStreamBtn.textContent = '确认收工?';
+      const tid = setTimeout(() => {
+        pendingConfirms.delete(key);
+        stopStreamBtn.classList.remove('confirm');
+        stopStreamBtn.textContent = '🛑 收工';
+      }, 3200);
+      pendingConfirms.set(key, tid);
+      return;
+    }
+    clearTimeout(pendingConfirms.get(key));
+    pendingConfirms.delete(key);
+    busyJobOps.add(key);
+    stopStreamBtn.disabled = true;
+    stopStreamBtn.textContent = '收工中…';
+    vscode.postMessage({ type: 'stopJobDirect', taskId: selectedStreamTaskId });
+  });
+
   function renderEngineDeck(snap) {
     const prefs = snap.prefs || { defaultBackend: 'qoder', qoderModel: 'Qwen4-Max', qoderEffort: 'max', codexModel: '', codexEffort: 'high' };
     const isCodex = prefs.defaultBackend === 'codex';
@@ -742,8 +767,8 @@ function buildStudioHtml(nonce) {
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:5px;gap:4px">
               <span class="desk-meta" data-started="\${job.startedAt}">\${job.turns} 轮 · \${fmtDur(liveSec)}</span>
               <div class="btn-group">
-                <span class="mini-btn primary" data-stream="\${esc(job.taskId)}" style="padding:1px 5px;font-size:9.5px">📡 盯盘</span>
-                <span class="mini-btn" data-trace="\${esc(job.progressFile)}" style="padding:1px 5px;font-size:9.5px">Trace</span>
+                <span class="mini-btn primary" data-stream="\${esc(job.taskId)}" style="padding:1px 5px;font-size:9.5px" title="在内嵌抽屉查看实时思考流">📡 盯盘</span>
+                <button class="mini-btn danger" data-stop-desk="\${esc(job.taskId)}" style="padding:1px 5px;font-size:9.5px" title="优雅收工：保留已写好的全部代码并立即交回主脑">🛑 收工</button>
               </div>
             </div>
           </div>\`;
@@ -761,14 +786,42 @@ function buildStudioHtml(nonce) {
     }
     grid.innerHTML = html;
 
-    grid.querySelectorAll('[data-watch-desk]').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        const traceBtn = e.target.closest('[data-trace]');
-        if (traceBtn) {
-          e.stopPropagation();
-          vscode.postMessage({ type: 'openProgress', filePath: traceBtn.getAttribute('data-trace') });
+    grid.querySelectorAll('[data-stop-desk]').forEach((btn) => {
+      const taskId = btn.getAttribute('data-stop-desk');
+      const key = 'stop:' + taskId;
+      if (busyJobOps.has(key)) {
+        btn.disabled = true;
+        btn.textContent = '收工中…';
+      } else if (pendingConfirms.has(key)) {
+        btn.classList.add('confirm');
+        btn.textContent = '确认收工?';
+      }
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (busyJobOps.has(key)) return;
+        if (!pendingConfirms.has(key)) {
+          btn.classList.add('confirm');
+          btn.textContent = '确认收工?';
+          const tid = setTimeout(() => {
+            pendingConfirms.delete(key);
+            btn.classList.remove('confirm');
+            btn.textContent = '🛑 收工';
+          }, 3200);
+          pendingConfirms.set(key, tid);
           return;
         }
+        clearTimeout(pendingConfirms.get(key));
+        pendingConfirms.delete(key);
+        busyJobOps.add(key);
+        btn.disabled = true;
+        btn.textContent = '收工中…';
+        vscode.postMessage({ type: 'stopJobDirect', taskId });
+      });
+    });
+
+    grid.querySelectorAll('[data-watch-desk]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-stop-desk]')) return;
         const tid = el.getAttribute('data-watch-desk');
         if (streamOpen && selectedStreamTaskId === tid && !e.target.closest('[data-stream]')) {
           streamOpen = false;
@@ -806,6 +859,14 @@ function buildStudioHtml(nonce) {
     }
     if (document.activeElement !== taskSelect) {
       taskSelect.value = selectedStreamTaskId;
+    }
+
+    const isStreamRunning = (snap.activeJobs || []).some((j) => j.taskId === selectedStreamTaskId);
+    stopStreamBtn.classList.toggle('hidden', !isStreamRunning);
+    if (isStreamRunning && !busyJobOps.has('stop:' + selectedStreamTaskId) && !pendingConfirms.has('stop:' + selectedStreamTaskId)) {
+      stopStreamBtn.disabled = false;
+      stopStreamBtn.classList.remove('confirm');
+      stopStreamBtn.textContent = '🛑 收工';
     }
 
     const stream = snap.liveStream && snap.liveStream.taskId === selectedStreamTaskId

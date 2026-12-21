@@ -13,6 +13,7 @@ const {
   formatStatusBarPresentation,
   formatTokenShort,
   readSnapshot,
+  requestGracefulStop,
   resolvePaths,
   saveModelsCache,
   writeWorkerPreferences,
@@ -112,8 +113,9 @@ function buildHoverMarkdown(snapshot) {
       const tag = job.readOnly ? "🔍 只读" : "🔨 编码";
       const traceLink = `[📄 Trace](${cmdUri("ligong.openProgress", job.progressFile)})`;
       const watchLink = `[📡 面板盯盘](${cmdUri("ligong.watchTask", job.taskId)})`;
+      const stopLink = `[🛑 收工](${cmdUri("ligong.stopJob", job.taskId)})`;
       md.appendMarkdown(
-        `- **\`${escapeMd(job.label)}\`** (${tag} · \`${escapeMd(job.model)}\` · **${job.turns} 轮** · ${job.durationCoarse}) — ${watchLink} · ${traceLink}  \n` +
+        `- **\`${escapeMd(job.label)}\`** (${tag} · \`${escapeMd(job.model)}\` · **${job.turns} 轮** · ${job.durationCoarse}) — ${watchLink} · ${traceLink} · ${stopLink}  \n` +
         `  <sub>${escapeMd(job.lastActivity)}</sub>\n`
       );
     }
@@ -276,6 +278,21 @@ function activate(context) {
       case "cleanJobDirect":
         if (msg.taskId) executeWorktreeOpDirect("clean", msg.taskId);
         break;
+      case "stopJobDirect": {
+        if (!msg.taskId) break;
+        const opKey = `stop:${msg.taskId}`;
+        const res = requestGracefulStop(runsDir, msg.taskId);
+        render();
+        postToWebviews({
+          type: "opDone",
+          ok: res.ok,
+          opKey,
+          message: res.ok
+            ? (res.alreadyDone ? `✅ ${msg.taskId} 刚刚已完成` : `🛑 已通知 ${msg.taskId} 优雅收工（已写代码完整保留）`)
+            : `收工请求失败: ${res.error}`,
+        });
+        break;
+      }
       default:
         break;
     }
@@ -533,12 +550,18 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ligong.stopJob", async (taskId) => {
       if (!taskId) return;
-      try {
-        await runLigongCli(["stop", taskId]);
-        render();
-        vscode.window.setStatusBarMessage(`🛑 已向 ${taskId} 发送停止信号`, 3500);
-      } catch (err) {
-        vscode.window.showErrorMessage(`停止 ${taskId} 失败: ${err.message}`);
+      const choice = await vscode.window.showInformationMessage(
+        `通知力工 ${taskId} 优雅收工（保留全部已写好的代码与 git_diff 并交回主脑）？`,
+        { modal: false },
+        "确认收工"
+      );
+      if (choice !== "确认收工") return;
+      const res = requestGracefulStop(runsDir, taskId);
+      render();
+      if (res.ok) {
+        vscode.window.setStatusBarMessage(`🛑 已通知 ${taskId} 优雅收工（代码完整保留）`, 4000);
+      } else {
+        vscode.window.showErrorMessage(`停止 ${taskId} 失败: ${res.error}`);
       }
     }),
     vscode.commands.registerCommand("ligong.quickMenu", async () => {

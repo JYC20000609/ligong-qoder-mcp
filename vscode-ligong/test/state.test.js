@@ -15,6 +15,7 @@ const {
   formatTokenShort,
   readJobLiveEvents,
   readSnapshot,
+  requestGracefulStop,
   writeWorkerPreferences,
 } = require("../src/state");
 const { buildStudioHtml } = require("../src/studioHtml");
@@ -135,6 +136,14 @@ test("instant model/backend/effort preferences persistence & live events tail re
     assert.equal(live.events.length, 3);
     assert.equal(live.events[1].thinking, "Inspecting auth flow");
     assert.deepEqual(live.events[1].tools, ["Read(src/auth.py)"]);
+
+    // Cooperative stop writes stop.request for running jobs and detects already-finished jobs
+    const runId = "q-running9";
+    fs.mkdirSync(path.join(sb.runsDir, runId), { recursive: true });
+    const stopRes = requestGracefulStop(sb.runsDir, runId);
+    assert.equal(stopRes.ok, true);
+    assert.equal(stopRes.status, "stopping");
+    assert.equal(fs.existsSync(path.join(sb.runsDir, runId, "stop.request")), true);
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
   }
