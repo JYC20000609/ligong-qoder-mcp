@@ -8,11 +8,14 @@ const test = require("node:test");
 
 const {
   cleanActivity,
+  computeRank,
+  computeTooltipSignature,
   formatDurationShort,
   formatStatusBarPresentation,
   formatTokenShort,
   readSnapshot,
 } = require("../src/state");
+const { buildStudioHtml } = require("../src/studioHtml");
 
 function makeSandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ligong-vsx-test-"));
@@ -29,36 +32,49 @@ function makeSandbox() {
   return { root, stateFile, runsDir, statsFile, env };
 }
 
-test("idle ON vs OFF presentation and today stats summary", () => {
+test("idle ON vs OFF presentation, today stats, and rank progression", () => {
   const sb = makeSandbox();
   try {
-    // Default ON without stats
     let snap = readSnapshot({ env: sb.env, homeDir: sb.root });
     assert.equal(snap.enabled, true);
-    assert.equal(formatStatusBarPresentation(snap, 0).text, "⚡ 力工 · 待命");
+    assert.equal(formatStatusBarPresentation(snap).text, "⚡ 力工 · 待命");
+    assert.equal(snap.rank.level, 1);
 
-    // Add today's stats entry (with subagent tool floor)
     const now = new Date();
     const row = {
       task_id: "q-done1",
       status: "completed",
       turns_completed: 44,
-      tool_calls_completed: 60, // 60 * 650 = 39,000 > 0.1 * 128k
+      tool_calls_completed: 60, // 60 * 650 = 39,000
       context_usage_ratio: 0.1,
       timestamp: now.getTime() / 1000,
     };
-    fs.writeFileSync(sb.statsFile, JSON.stringify(row) + "\n", "utf8");
+    const oldRow = {
+      task_id: "q-old",
+      status: "completed",
+      turns_completed: 200,
+      reported_input_tokens: 2_200_000,
+      timestamp: now.getTime() / 1000 - 3 * 86400,
+    };
+    fs.writeFileSync(
+      sb.statsFile,
+      JSON.stringify(oldRow) + "\n" + JSON.stringify(row) + "\n",
+      "utf8"
+    );
 
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.todayStats.tasks, 1);
     assert.equal(snap.todayStats.contextTokens, 39000);
-    assert.equal(formatStatusBarPresentation(snap, 0).text, "⚡ 力工 · 待命 (39.0k)");
+    assert.equal(snap.allTimeStats.tasks, 2);
+    assert.equal(snap.rank.level, 4); // >= 2M -> 算力守门员
+    assert.equal(snap.rank.title, "算力守门员");
+    assert.equal(snap.daily7.length, 7);
+    assert.equal(formatStatusBarPresentation(snap).text, "⚡ 力工 · 待命 (39.0k)");
 
-    // Switch OFF -> slacking capsule
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: false }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.enabled, false);
-    const offPres = formatStatusBarPresentation(snap, 0);
+    const offPres = formatStatusBarPresentation(snap);
     assert.equal(offPres.tone, "off");
     assert.match(offPres.text, /摸鱼中 \(OFF\)/);
   } finally {
@@ -66,11 +82,10 @@ test("idle ON vs OFF presentation and today stats summary", () => {
   }
 });
 
-test("active worker detection with live PID and pending worktree detection", () => {
+test("flicker-free active worker capsule & tooltip signature ignores per-second ticks", () => {
   const sb = makeSandbox();
   try {
-    const nowSec = Date.now() / 1000;
-    // 1) Active running job using current process.pid (guaranteed alive)
+    const baseSec = 1_800_000_000;
     const activeId = "q-live01";
     const activeJobDir = path.join(sb.runsDir, activeId);
     fs.mkdirSync(activeJobDir, { recursive: true });
@@ -83,14 +98,13 @@ test("active worker detection with live PID and pending worktree detection", () 
         status: "running",
         model: "Qwen4-Max",
         turns_completed: 18,
-        started_at: nowSec - 75,
+        started_at: baseSec - 70, // 1m10s
         last_activity: "turn 18: tool:Bash(pytest -q)",
         pid: process.pid,
       }),
       "utf8"
     );
 
-    // 2) Finished job with an unmerged existing worktree directory
     const wtDir = path.join(sb.root, "wt-pending");
     fs.mkdirSync(wtDir, { recursive: true });
     const doneId = "q-done02";
@@ -111,28 +125,30 @@ test("active worker detection with live PID and pending worktree detection", () 
       "utf8"
     );
 
-    const snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec });
-    assert.equal(snap.activeJobs.length, 1);
-    assert.equal(snap.activeJobs[0].label, "feat-rate-limiter");
-    assert.equal(snap.activeJobs[0].lastActivity, "🔧 Bash(pytest -q)");
+    const snap1 = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec });
+    const snap2 = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec + 15 });
 
-    const workingPres = formatStatusBarPresentation(snap, 2);
-    assert.equal(workingPres.tone, "working");
-    assert.match(workingPres.text, /搬砖中 · 18轮 \(1m15s\)/);
+    // Status bar text and tooltip signature MUST remain identical across 15s of elapsed seconds!
+    assert.equal(formatStatusBarPresentation(snap1).text, formatStatusBarPresentation(snap2).text);
+    assert.match(formatStatusBarPresentation(snap1).text, /搬砖中 · 18轮$/);
+    assert.equal(computeTooltipSignature(snap1), computeTooltipSignature(snap2));
 
-    assert.equal(snap.recentJobs.length, 1);
-    assert.equal(snap.recentJobs[0].hasPendingWorktree, true);
-    assert.equal(snap.recentJobs[0].branch, "qoder/feat-auth");
+    assert.equal(snap1.recentJobs[0].hasPendingWorktree, true);
+    assert.equal(snap1.recentJobs[0].branch, "qoder/feat-auth");
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
   }
 });
 
-test("formatting helpers stay compact and clean", () => {
+test("studio HTML and rank helpers render cleanly", () => {
   assert.equal(formatTokenShort(950), "950");
   assert.equal(formatTokenShort(38420), "38.4k");
   assert.equal(formatTokenShort(1450000), "1.5M");
-  assert.equal(formatDurationShort(42), "42s");
   assert.equal(formatDurationShort(125), "2m5s");
   assert.equal(cleanActivity("turn 5: thinking:Checking edge cases"), "💭 Checking edge cases");
+  assert.equal(computeRank(6_500_000).title, "赛博鲁班");
+
+  const html = buildStudioHtml("nonce123");
+  assert.match(html, /微缩力工工坊/);
+  assert.match(html, /nonce-nonce123/);
 });

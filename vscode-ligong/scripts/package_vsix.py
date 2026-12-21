@@ -112,6 +112,7 @@ def build_vsix(out_path: Path | None = None) -> Path:
         '<Default Extension=".js" ContentType="application/javascript"/>'
         '<Default Extension=".md" ContentType="text/markdown"/>'
         '<Default Extension=".png" ContentType="image/png"/>'
+        '<Default Extension=".svg" ContentType="image/svg+xml"/>'
         '<Default Extension=".txt" ContentType="text/plain"/>'
         '<Default Extension=".vsixmanifest" ContentType="text/xml"/>'
         "</Types>"
@@ -155,8 +156,10 @@ def build_vsix(out_path: Path | None = None) -> Path:
         EXT_DIR / "package.json",
         EXT_DIR / "README.md",
         EXT_DIR / "media" / "icon.png",
+        EXT_DIR / "media" / "sidebar.svg",
         EXT_DIR / "src" / "extension.js",
         EXT_DIR / "src" / "state.js",
+        EXT_DIR / "src" / "studioHtml.js",
     ]
 
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:

@@ -1,8 +1,8 @@
 {
   "name": "ligong-statusbar",
-  "displayName": "Ligong (力工) — Worker Status & Switch",
-  "description": "Playful, zero-overhead status bar capsule & live progress popover for Ligong (力工): 1-click ON/OFF mode switch, animated active worker pulse, live trace viewer, and worktree merge/clean shortcuts.",
-  "version": "0.2.0",
+  "displayName": "Ligong (力工) — Worker Studio & Status",
+  "description": "Flicker-free status bar capsule & interactive micro-workshop studio for Ligong (力工): 1-click ON/OFF toggle, animated worker desks, quota-guardian rank progression, 7-day chart, and worktree controls.",
+  "version": "0.3.0",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -34,10 +34,33 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ligong-studio",
+          "title": "Ligong 力工工坊",
+          "icon": "media/sidebar.svg"
+        }
+      ]
+    },
+    "views": {
+      "ligong-studio": [
+        {
+          "type": "webview",
+          "id": "ligong.studioView",
+          "name": "力工小剧场 & 控制台"
+        }
+      ]
+    },
     "commands": [
       {
+        "command": "ligong.openStudio",
+        "title": "Ligong: Open Worker Studio (力工工坊)",
+        "category": "Ligong"
+      },
+      {
         "command": "ligong.quickMenu",
-        "title": "Ligong: Open Control Capsule",
+        "title": "Ligong: Open Quick Command Menu",
         "category": "Ligong"
       },
       {
