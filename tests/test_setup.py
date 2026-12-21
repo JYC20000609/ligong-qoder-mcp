@@ -1,8 +1,15 @@
+import io
 import json
+import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
+from ligong.backends import get_backend, resolve_backend_name
+from ligong.cli import build_parser, main
+from ligong.config import _resolve_model, _resolve_reasoning_effort
 from ligong.hooks import dispatch_hook_payload
 from ligong.setup import (
     ANTIGRAVITY_PLUGIN_NAME,
@@ -12,6 +19,7 @@ from ligong.setup import (
     QODER_WORKER_START,
     get_global_mode,
     set_global_mode,
+    set_worker_preferences,
     setup_brain,
     upsert_codex_mcp_toml,
     upsert_marked_block,
@@ -264,6 +272,53 @@ class TestSetupBrain(unittest.TestCase):
         self.assertEqual(res["brain"], "vscode")
         self.assertTrue(res["dry_run"])
         self.assertIn(".vsix", res["vsix"])
+
+    def test_worker_preferences_persist_across_mode_toggle_and_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            state_file = home / ".config" / "ligong" / "state.json"
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            res1 = set_worker_preferences(
+                model="Ultimate", reasoning_effort="high", home_dir=home, env=env
+            )
+            self.assertEqual(res1["default_backend"], "qoder")
+            self.assertEqual(res1["default_model"], "Ultimate")
+            self.assertEqual(res1["default_reasoning_effort"], "high")
+
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("QODER_DEFAULT_MODEL", None)
+                os.environ.pop("QODER_DEFAULT_REASONING_EFFORT", None)
+                os.environ.pop("LIGONG_DEFAULT_BACKEND", None)
+                self.assertEqual(_resolve_model(None), "Ultimate")
+                self.assertEqual(_resolve_reasoning_effort(None), "high")
+                self.assertEqual(_resolve_model("Fast"), "Fast")
+
+                # Toggling global OFF/ON MUST preserve saved model & effort!
+                set_global_mode(False, home_dir=home, env=env)
+                self.assertFalse(get_global_mode(home_dir=home, env=env)["enabled"])
+                self.assertEqual(_resolve_model(None), "Ultimate")
+                set_global_mode(True, home_dir=home, env=env)
+                self.assertTrue(get_global_mode(home_dir=home, env=env)["enabled"])
+                self.assertEqual(_resolve_model(None), "Ultimate")
+
+                # CLI `ligong model` switches codex backend + model cleanly
+                buf = io.StringIO()
+                with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+                    main(["model", "gpt-5-codex", "-b", "codex", "-e", "xhigh"])
+                self.assertEqual(cm.exception.code, 0)
+                self.assertEqual(resolve_backend_name(None), "codex")
+                self.assertEqual(get_backend("codex").resolve_model(None), "gpt-5-codex")
+                self.assertEqual(get_backend("codex").resolve_reasoning_effort(None), "xhigh")
+                # Qoder model preference is still intact when explicitly querying qoder
+                self.assertEqual(get_backend("qoder").resolve_model(None), "Ultimate")
+
+                # Reset restores built-in defaults
+                set_worker_preferences(reset=True, home_dir=home, env=env)
+                self.assertEqual(resolve_backend_name(None), "qoder")
+                self.assertEqual(_resolve_model(None), "Qwen4-Max")
+                parser = build_parser()
+                self.assertEqual(parser.parse_args(["model"]).command, "model")
 
 
 if __name__ == "__main__":

@@ -27,7 +27,9 @@ def _write_fake_bin(directory: Path, name: str, script_body: str) -> Path:
 
 class TestBackendsRegistryAndCodexAdapter(unittest.TestCase):
     def test_resolve_backend_name_defaults_env_and_validation(self) -> None:
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(
+            os.environ, {"LIGONG_STATE_FILE": "/nonexistent/ligong-state.json"}, clear=False
+        ):
             os.environ.pop("LIGONG_DEFAULT_BACKEND", None)
             self.assertEqual(resolve_backend_name(None), "qoder")
         with mock.patch.dict(os.environ, {"LIGONG_DEFAULT_BACKEND": "codex"}):
@@ -570,6 +572,7 @@ sys.exit(2)
             mock.patch.dict(
                 os.environ,
                 {
+                    "LIGONG_STATE_FILE": "/nonexistent/ligong-state.json",
                     "LIGONG_DEFAULT_BACKEND": "codex",
                     "LIGONG_CODEX_MODEL": "codex-custom-model",
                     "LIGONG_CODEX_REASONING_EFFORT": "medium",
@@ -579,6 +582,7 @@ sys.exit(2)
             mock.patch("ligong.cli._probe_cmd", side_effect=_fake_probe),
             redirect_stdout(buf),
         ):
+            os.environ.pop("QODER_DEFAULT_MODEL", None)
             rc = await _cmd_doctor(argparse.Namespace())
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())

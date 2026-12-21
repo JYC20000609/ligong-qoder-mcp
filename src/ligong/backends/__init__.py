@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ..config import read_persisted_preferences
+
 if TYPE_CHECKING:
     from ..tasks import TaskRecord
 
@@ -41,6 +43,16 @@ class WorkerBackend(Protocol):
     def ingest_event(self, record: TaskRecord, obj: dict[str, Any]) -> bool: ...
 
 
+def _default_backend_from_env_or_state() -> str:
+    env_backend = os.environ.get("LIGONG_DEFAULT_BACKEND", "").strip().lower()
+    if env_backend:
+        return env_backend
+    saved = read_persisted_preferences().get("default_backend")
+    if isinstance(saved, str) and saved.strip():
+        return saved.strip().lower()
+    return DEFAULT_BACKEND_FALLBACK
+
+
 def resolve_backend_name(backend: str | None = None) -> str:
     if backend is not None:
         if not isinstance(backend, str):
@@ -50,11 +62,9 @@ def resolve_backend_name(backend: str | None = None) -> str:
         if backend.strip():
             name = backend.strip().lower()
         else:
-            env_backend = os.environ.get("LIGONG_DEFAULT_BACKEND", "").strip().lower()
-            name = env_backend or DEFAULT_BACKEND_FALLBACK
+            name = _default_backend_from_env_or_state()
     else:
-        env_backend = os.environ.get("LIGONG_DEFAULT_BACKEND", "").strip().lower()
-        name = env_backend or DEFAULT_BACKEND_FALLBACK
+        name = _default_backend_from_env_or_state()
     if name not in SUPPORTED_BACKENDS:
         raise ValueError(
             f"Unsupported backend {name!r}; expected one of {', '.join(SUPPORTED_BACKENDS)}"

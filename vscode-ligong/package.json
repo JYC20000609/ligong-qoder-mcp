@@ -1,8 +1,8 @@
 {
   "name": "ligong-statusbar",
   "displayName": "Ligong (力工) — Worker Studio & Status",
-  "description": "Flicker-free status bar capsule & interactive micro-workshop studio for Ligong (力工): 1-click ON/OFF toggle, animated worker desks, quota-guardian rank progression, 7-day chart, and worktree controls.",
-  "version": "0.3.0",
+  "description": "Zero-terminal, flicker-free Worker Studio for Ligong (力工): 1-click ON/OFF, instant Qoder/Codex model & effort switcher, in-panel live thinking stream, animated worker desks, and per-model telemetry.",
+  "version": "0.4.0",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -59,6 +59,11 @@
         "category": "Ligong"
       },
       {
+        "command": "ligong.switchModel",
+        "title": "Ligong: Switch Default Worker Model & Effort",
+        "category": "Ligong"
+      },
+      {
         "command": "ligong.quickMenu",
         "title": "Ligong: Open Quick Command Menu",
         "category": "Ligong"
@@ -79,8 +84,8 @@
         "category": "Ligong"
       },
       {
-        "command": "ligong.watchTerminal",
-        "title": "Ligong: Watch Live Stream in Terminal",
+        "command": "ligong.watchTask",
+        "title": "Ligong: Inspect Live Thinking Stream in Studio",
         "category": "Ligong"
       },
       {
@@ -105,7 +110,7 @@
       },
       {
         "command": "ligong.showStats",
-        "title": "Ligong: Show Token & Workload Stats",
+        "title": "Ligong: Show Per-Model Telemetry in Studio",
         "category": "Ligong"
       }
     ],

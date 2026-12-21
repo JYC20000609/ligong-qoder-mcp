@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 DEFAULT_MODEL_FALLBACK = "Qwen4-Max"
 DEFAULT_REASONING_EFFORT_FALLBACK = "max"
@@ -43,12 +45,44 @@ def _resolve_qoder_bin() -> str:
     return "qodercli"
 
 
+def get_state_file_path(
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("LIGONG_STATE_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    xdg = env_map.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else home / ".config"
+    return base / "ligong" / "state.json"
+
+
+def read_persisted_preferences(
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Read user-persisted defaults (`default_backend`, `default_model`, `default_reasoning_effort`, ...)."""
+    path = get_state_file_path(home_dir=home_dir, env=env)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def _resolve_model(model: str | None) -> str | None:
     if model and model.strip():
         return model.strip()
     env_model = os.environ.get("QODER_DEFAULT_MODEL")
     if env_model is not None:
         return env_model.strip() or None
+    saved = read_persisted_preferences().get("default_model")
+    if isinstance(saved, str) and saved.strip():
+        return saved.strip()
     return DEFAULT_MODEL_FALLBACK
 
 
@@ -58,6 +92,12 @@ def _resolve_reasoning_effort(reasoning_effort: str | None) -> str | None:
     env_effort = os.environ.get("QODER_DEFAULT_REASONING_EFFORT")
     if env_effort is not None:
         return env_effort.strip() or None
+    saved = read_persisted_preferences().get("default_reasoning_effort")
+    if saved is not None and isinstance(saved, str):
+        val = saved.strip()
+        if val.lower() in ("none", "off", "default", ""):
+            return None
+        return val
     return DEFAULT_REASONING_EFFORT_FALLBACK
 
 

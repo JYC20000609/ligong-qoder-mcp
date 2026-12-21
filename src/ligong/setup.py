@@ -134,7 +134,7 @@ CLAUDE_RULE = """\
 
 
 _REVIEW_RULES = """
-- **Global Switch**: run `ligong off` / `ligong on` / `ligong mode` whenever the user asks to pause, resume, or check global Ligong auto-delegation.
+- **Global Switch & Model**: run `ligong off` / `ligong on` / `ligong mode` whenever the user asks to pause, resume, or check global Ligong auto-delegation, or `ligong model <name> [-e <effort>] [-b qoder|codex]` when asked to switch Ligong's default worker model.
 - Use `--read-only` for reviews. For a persistent report, pass `--output-dir` with a dedicated empty directory outside the repository. Sandbox temp files expire.
 - Wait for the current writer before reusing a worktree. After manual edits or an interrupted run, use `ligong review <task_id>` or `review_qoder_worktree` and inspect the refreshed diff before merging.
 - Reserve `ligong stop <task_id> --force` for an unresponsive detached job. A `stopping` response still requires confirmation.
@@ -312,9 +312,11 @@ def upsert_codex_mcp_toml(
         "\n"
         "[mcp_servers.ligong.env]\n"
         f"QODERCLI_BIN = {json.dumps(qoder_bin, ensure_ascii=False)}\n"
-        f"QODER_DEFAULT_MODEL = {json.dumps(default_model, ensure_ascii=False)}\n"
-        f"QODER_DEFAULT_REASONING_EFFORT = {json.dumps(default_effort, ensure_ascii=False)}\n"
     )
+    if os.environ.get("QODER_DEFAULT_MODEL") is not None:
+        block += f"QODER_DEFAULT_MODEL = {json.dumps(default_model, ensure_ascii=False)}\n"
+    if os.environ.get("QODER_DEFAULT_REASONING_EFFORT") is not None:
+        block += f"QODER_DEFAULT_REASONING_EFFORT = {json.dumps(default_effort, ensure_ascii=False)}\n"
     return _upsert_delimited_block(config_path, block, LIGONG_MCP_START, LIGONG_MCP_END, dry_run)
 
 
@@ -408,21 +410,30 @@ def _global_state_path(home: Path, env: dict[str, str] | None = None) -> Path:
     return base / "ligong" / "state.json"
 
 
-def _read_global_state(home: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+def _read_raw_state_dict(home: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
     path = _global_state_path(home, env)
     if not path.is_file():
-        return {"enabled": True, "state_file": str(path)}
+        return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return {
-                "enabled": raw.get("enabled") is not False,
-                "updated_at": raw.get("updated_at"),
-                "state_file": str(path),
-            }
+        return dict(raw) if isinstance(raw, dict) else {}
     except (OSError, json.JSONDecodeError):
-        pass
-    return {"enabled": True, "state_file": str(path)}
+        return {}
+
+
+def _read_global_state(home: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+    path = _global_state_path(home, env)
+    raw = _read_raw_state_dict(home, env)
+    return {
+        "enabled": raw.get("enabled") is not False,
+        "updated_at": raw.get("updated_at"),
+        "default_backend": raw.get("default_backend"),
+        "default_model": raw.get("default_model"),
+        "default_reasoning_effort": raw.get("default_reasoning_effort"),
+        "codex_model": raw.get("codex_model"),
+        "codex_reasoning_effort": raw.get("codex_reasoning_effort"),
+        "state_file": str(path),
+    }
 
 
 def _brain_rule_paths(home: Path) -> dict[str, Path]:
@@ -464,8 +475,90 @@ def get_global_mode(
         "enabled": enabled,
         "state_file": state["state_file"],
         "updated_at": state.get("updated_at"),
+        "default_backend": state.get("default_backend") or "qoder",
+        "default_model": state.get("default_model") or DEFAULT_MODEL_FALLBACK,
+        "default_reasoning_effort": state.get("default_reasoning_effort") or DEFAULT_REASONING_EFFORT_FALLBACK,
+        "codex_model": state.get("codex_model"),
+        "codex_reasoning_effort": state.get("codex_reasoning_effort"),
         "configured_brains": configured_brains,
         "antigravity_hooks_installed": plugin_hooks.is_file(),
+    }
+
+
+def set_worker_preferences(
+    *,
+    backend: str | None = None,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+    reset: bool = False,
+    dry_run: bool = False,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Persist default Worker backend, model, and reasoning effort in `~/.config/ligong/state.json`."""
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    state_path = _global_state_path(home, env)
+    merged = _read_raw_state_dict(home, env)
+    merged.setdefault("enabled", True)
+
+    if reset:
+        for k in (
+            "default_backend",
+            "default_model",
+            "default_reasoning_effort",
+            "codex_model",
+            "codex_reasoning_effort",
+        ):
+            merged.pop(k, None)
+    else:
+        target_backend = (
+            backend.strip().lower()
+            if backend and backend.strip()
+            else str(merged.get("default_backend") or "qoder")
+        )
+        if target_backend not in ("qoder", "codex"):
+            raise ValueError(f"Unsupported backend {target_backend!r}; expected 'qoder' or 'codex'")
+        if backend and backend.strip():
+            merged["default_backend"] = target_backend
+
+        if model is not None and model.strip():
+            if target_backend == "codex":
+                merged["codex_model"] = model.strip()
+            else:
+                merged["default_model"] = model.strip()
+
+        if reasoning_effort is not None and reasoning_effort.strip():
+            if target_backend == "codex":
+                merged["codex_reasoning_effort"] = reasoning_effort.strip()
+            else:
+                merged["default_reasoning_effort"] = reasoning_effort.strip()
+
+    merged["updated_at"] = round(time.time(), 3)
+    file_res = _write_text_file(
+        state_path,
+        json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
+        dry_run,
+    )
+    active_backend = str(merged.get("default_backend") or "qoder")
+    return {
+        "ok": True,
+        "state_file": str(state_path),
+        "default_backend": active_backend,
+        "default_model": (
+            merged.get("codex_model")
+            if active_backend == "codex"
+            else (merged.get("default_model") or DEFAULT_MODEL_FALLBACK)
+        ),
+        "default_reasoning_effort": (
+            merged.get("codex_reasoning_effort")
+            if active_backend == "codex"
+            else (merged.get("default_reasoning_effort") or DEFAULT_REASONING_EFFORT_FALLBACK)
+        ),
+        "qoder_model": merged.get("default_model") or DEFAULT_MODEL_FALLBACK,
+        "qoder_effort": merged.get("default_reasoning_effort") or DEFAULT_REASONING_EFFORT_FALLBACK,
+        "codex_model": merged.get("codex_model"),
+        "codex_effort": merged.get("codex_reasoning_effort"),
+        "file": file_res,
     }
 
 
@@ -480,9 +573,10 @@ def set_global_mode(
     home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
     state_path = _global_state_path(home, env)
     now_ts = round(time.time(), 3)
-    state_payload = (
-        json.dumps({"enabled": bool(enabled), "updated_at": now_ts}, indent=2) + "\n"
-    )
+    merged = _read_raw_state_dict(home, env)
+    merged["enabled"] = bool(enabled)
+    merged["updated_at"] = now_ts
+    state_payload = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
 
     files: list[dict[str, Any]] = [
         _write_text_file(state_path, state_payload, dry_run)
@@ -575,10 +669,13 @@ def setup_brain(
     if brain == "antigravity":
         state_path = _global_state_path(home)
         if state_path.is_file() and not _read_global_state(home)["enabled"]:
+            merged = _read_raw_state_dict(home)
+            merged["enabled"] = True
+            merged["updated_at"] = round(time.time(), 3)
             files.append(
                 _write_text_file(
                     state_path,
-                    json.dumps({"enabled": True, "updated_at": round(time.time(), 3)}, indent=2) + "\n",
+                    json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
                     dry_run,
                 )
             )
@@ -618,10 +715,13 @@ def setup_brain(
     elif brain == "codex":
         state_path = _global_state_path(home)
         if state_path.is_file() and not _read_global_state(home)["enabled"]:
+            merged = _read_raw_state_dict(home)
+            merged["enabled"] = True
+            merged["updated_at"] = round(time.time(), 3)
             files.append(
                 _write_text_file(
                     state_path,
-                    json.dumps({"enabled": True, "updated_at": round(time.time(), 3)}, indent=2) + "\n",
+                    json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
                     dry_run,
                 )
             )
@@ -649,10 +749,13 @@ def setup_brain(
     elif brain == "claude":
         state_path = _global_state_path(home)
         if state_path.is_file() and not _read_global_state(home)["enabled"]:
+            merged = _read_raw_state_dict(home)
+            merged["enabled"] = True
+            merged["updated_at"] = round(time.time(), 3)
             files.append(
                 _write_text_file(
                     state_path,
-                    json.dumps({"enabled": True, "updated_at": round(time.time(), 3)}, indent=2) + "\n",
+                    json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
                     dry_run,
                 )
             )

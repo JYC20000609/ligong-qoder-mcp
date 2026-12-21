@@ -55,7 +55,7 @@ from .server import (
     list_qoder_models,
     review_qoder_worktree,
 )
-from .setup import get_global_mode, set_global_mode, setup_brain
+from .setup import get_global_mode, set_global_mode, set_worker_preferences, setup_brain
 from .stats import (
     format_offload_summary,
     format_stats_report,
@@ -936,6 +936,45 @@ async def _cmd_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _cmd_model(args: argparse.Namespace) -> int:
+    has_mutation = bool(
+        (args.model and args.model.strip())
+        or (args.backend and args.backend.strip())
+        or (args.effort and args.effort.strip())
+        or args.reset
+    )
+    if not has_mutation:
+        default_backend = resolve_backend_name(None)
+        backend_impl = get_backend(default_backend)
+        qoder_impl = get_backend("qoder")
+        codex_impl = get_backend("codex")
+        state = get_global_mode()
+        _print_json(
+            {
+                "ok": True,
+                "default_backend": default_backend,
+                "default_model": backend_impl.resolve_model(None),
+                "default_reasoning_effort": backend_impl.resolve_reasoning_effort(None),
+                "qoder_model": qoder_impl.resolve_model(None),
+                "qoder_effort": qoder_impl.resolve_reasoning_effort(None),
+                "codex_model": codex_impl.resolve_model(None),
+                "codex_effort": codex_impl.resolve_reasoning_effort(None),
+                "state_file": state["state_file"],
+            }
+        )
+        return 0
+
+    res = set_worker_preferences(
+        backend=args.backend,
+        model=args.model,
+        reasoning_effort=args.effort,
+        reset=args.reset,
+        dry_run=args.dry_run,
+    )
+    _print_json(res)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ligong",
@@ -1079,8 +1118,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--branch", default=None, help="Optional branch name to delete (legacy explicit mode).")
     p_clean.add_argument("--force", action="store_true", help="Force removal even with uncommitted changes.")
 
-    # ligong models / doctor
+    # ligong models / model / doctor
     sub.add_parser("models", help="List available Qoder CLI models.")
+    p_model = sub.add_parser(
+        "model",
+        help="Inspect or switch the default Ligong worker model, reasoning effort, and backend.",
+    )
+    p_model.add_argument(
+        "model",
+        nargs="?",
+        default=None,
+        help="New default worker model (e.g. Qwen4-Max, Ultimate, Auto, Fast, DeepSeek-V4-Pro).",
+    )
+    p_model.add_argument(
+        "-b",
+        "--backend",
+        choices=list(SUPPORTED_BACKENDS),
+        default=None,
+        help="Switch or target default worker backend (qoder / codex).",
+    )
+    p_model.add_argument(
+        "-e",
+        "--effort",
+        default=None,
+        help="Default reasoning effort (max / xhigh / high / medium / low / none).",
+    )
+    p_model.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset persisted worker model/backend/effort preferences to built-in defaults.",
+    )
+    p_model.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview changes without writing state.json.",
+    )
     sub.add_parser("doctor", help="Quick health check for qodercli and ligong defaults.")
 
     # ligong setup
@@ -1163,6 +1235,7 @@ def main(argv: list[str] | None = None) -> None:
         "merge": _cmd_merge,
         "clean": _cmd_clean,
         "models": _cmd_models,
+        "model": _cmd_model,
         "doctor": _cmd_doctor,
         "stats": _cmd_stats,
         "setup": _cmd_setup,

@@ -13,7 +13,9 @@ const {
   formatDurationShort,
   formatStatusBarPresentation,
   formatTokenShort,
+  readJobLiveEvents,
   readSnapshot,
+  writeWorkerPreferences,
 } = require("../src/state");
 const { buildStudioHtml } = require("../src/studioHtml");
 
@@ -22,17 +24,22 @@ function makeSandbox() {
   const stateFile = path.join(root, "config", "ligong", "state.json");
   const runsDir = path.join(root, "cache", "ligong", "runs");
   const statsFile = path.join(root, "cache", "ligong", "stats.jsonl");
+  const modelsCacheFile = path.join(root, "cache", "ligong", "models_cache.json");
+  const codexHome = path.join(root, ".codex");
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   fs.mkdirSync(path.join(runsDir, ".active"), { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
   const env = {
     LIGONG_STATE_FILE: stateFile,
     LIGONG_RUNS_DIR: runsDir,
     LIGONG_STATS_FILE: statsFile,
+    LIGONG_MODELS_CACHE_FILE: modelsCacheFile,
+    CODEX_HOME: codexHome,
   };
-  return { root, stateFile, runsDir, statsFile, env };
+  return { root, stateFile, runsDir, statsFile, modelsCacheFile, codexHome, env };
 }
 
-test("idle ON vs OFF presentation, today stats, and rank progression", () => {
+test("idle ON vs OFF presentation, per-model stats breakdown, and rank progression", () => {
   const sb = makeSandbox();
   try {
     let snap = readSnapshot({ env: sb.env, homeDir: sb.root });
@@ -43,16 +50,20 @@ test("idle ON vs OFF presentation, today stats, and rank progression", () => {
     const now = new Date();
     const row = {
       task_id: "q-done1",
+      model: "Ultimate",
       status: "completed",
       turns_completed: 44,
       tool_calls_completed: 60, // 60 * 650 = 39,000
+      duration_seconds: 85,
       context_usage_ratio: 0.1,
       timestamp: now.getTime() / 1000,
     };
     const oldRow = {
       task_id: "q-old",
+      model: "Qwen4-Max",
       status: "completed",
       turns_completed: 200,
+      duration_seconds: 420,
       reported_input_tokens: 2_200_000,
       timestamp: now.getTime() / 1000 - 3 * 86400,
     };
@@ -66,6 +77,9 @@ test("idle ON vs OFF presentation, today stats, and rank progression", () => {
     assert.equal(snap.todayStats.tasks, 1);
     assert.equal(snap.todayStats.contextTokens, 39000);
     assert.equal(snap.allTimeStats.tasks, 2);
+    assert.equal(snap.days7Stats.byModel.length, 2);
+    assert.equal(snap.days7Stats.byModel[0].model, "Qwen4-Max");
+    assert.equal(snap.days7Stats.byModel[1].model, "Ultimate");
     assert.equal(snap.rank.level, 4); // >= 2M -> 算力守门员
     assert.equal(snap.rank.title, "算力守门员");
     assert.equal(snap.daily7.length, 7);
@@ -77,6 +91,50 @@ test("idle ON vs OFF presentation, today stats, and rank progression", () => {
     const offPres = formatStatusBarPresentation(snap);
     assert.equal(offPres.tone, "off");
     assert.match(offPres.text, /摸鱼中 \(OFF\)/);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test("instant model/backend/effort preferences persistence & live events tail reader", () => {
+  const sb = makeSandbox();
+  try {
+    fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: false }), "utf8");
+    let prefs = writeWorkerPreferences(sb.stateFile, {
+      backend: "qoder",
+      model: "DeepSeek-V4-Pro",
+      effort: "high",
+    });
+    assert.equal(prefs.enabled, false); // preserves global mode!
+    assert.equal(prefs.defaultBackend, "qoder");
+    assert.equal(prefs.qoderModel, "DeepSeek-V4-Pro");
+    assert.equal(prefs.qoderEffort, "high");
+    assert.equal(prefs.activeModel, "DeepSeek-V4-Pro");
+
+    prefs = writeWorkerPreferences(sb.stateFile, {
+      backend: "codex",
+      model: "gpt-5-codex",
+      effort: "xhigh",
+    });
+    assert.equal(prefs.defaultBackend, "codex");
+    assert.equal(prefs.activeModel, "gpt-5-codex");
+    assert.equal(prefs.qoderModel, "DeepSeek-V4-Pro"); // preserved for Qoder!
+
+    const taskId = "q-stream1";
+    const jobDir = path.join(sb.runsDir, taskId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const evLines = [
+      JSON.stringify({ kind: "start", time: "18:00:01", model: "DeepSeek-V4-Pro", reasoning_effort: "high" }),
+      JSON.stringify({ kind: "turn", turn: 1, time: "18:00:04", thinking: "Inspecting auth flow", tools: ["Read(src/auth.py)"] }),
+      JSON.stringify({ kind: "done", status: "completed", time: "18:00:12", elapsed_seconds: 11 }),
+      '{"kind":"turn","incomplete":', // trailing half-written line must be safely ignored
+    ].join("\n");
+    fs.writeFileSync(path.join(jobDir, "events.jsonl"), evLines, "utf8");
+
+    const live = readJobLiveEvents(sb.runsDir, taskId);
+    assert.equal(live.events.length, 3);
+    assert.equal(live.events[1].thinking, "Inspecting auth flow");
+    assert.deepEqual(live.events[1].tools, ["Read(src/auth.py)"]);
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
   }
@@ -140,7 +198,7 @@ test("flicker-free active worker capsule & tooltip signature ignores per-second 
   }
 });
 
-test("studio HTML and rank helpers render cleanly", () => {
+test("studio HTML renders model switcher, inline drawers, and extension spawns zero terminals", () => {
   assert.equal(formatTokenShort(950), "950");
   assert.equal(formatTokenShort(38420), "38.4k");
   assert.equal(formatTokenShort(1450000), "1.5M");
@@ -149,6 +207,12 @@ test("studio HTML and rank helpers render cleanly", () => {
   assert.equal(computeRank(6_500_000).title, "赛博鲁班");
 
   const html = buildStudioHtml("nonce123");
-  assert.match(html, /微缩力工工坊/);
+  assert.match(html, /力工引擎/);
+  assert.match(html, /modelSelect/);
+  assert.match(html, /liveDrawer/);
+  assert.match(html, /statsDrawer/);
   assert.match(html, /nonce-nonce123/);
+
+  const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
+  assert.doesNotMatch(extSrc, /createTerminal/);
 });

@@ -7,17 +7,21 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const {
+  EFFORT_OPTIONS,
   computeTooltipSignature,
   formatDurationShort,
   formatStatusBarPresentation,
   formatTokenShort,
   readSnapshot,
   resolvePaths,
+  saveModelsCache,
+  writeWorkerPreferences,
 } = require("./state");
 const { buildStudioHtml } = require("./studioHtml");
 
-const POLL_MS = 2500;
-const WATCH_DEBOUNCE_MS = 350;
+const POLL_IDLE_MS = 2800;
+const POLL_ACTIVE_MS = 1200;
+const WATCH_DEBOUNCE_MS = 300;
 
 function resolveLigongBin() {
   const configured = vscode.workspace
@@ -68,7 +72,7 @@ function cmdUri(command, argObj) {
   return `command:${command}?${encodeURIComponent(JSON.stringify([argObj]))}`;
 }
 
-// Calm, zero-flicker hover card (uses coarse minute duration & only re-assigns when signature changes!)
+// Calm, zero-flicker, zero-terminal hover card
 function buildHoverMarkdown(snapshot) {
   const md = new vscode.MarkdownString("", true);
   md.isTrusted = true;
@@ -80,18 +84,23 @@ function buildHoverMarkdown(snapshot) {
   const toggleAction = snapshot.enabled
     ? `[⏸️ 切到摸鱼 (OFF)](${cmdUri("ligong.turnOff")})`
     : `[⚡ 唤醒上工 (ON)](${cmdUri("ligong.turnOn")})`;
+  const prefs = snapshot.prefs || { defaultBackend: "qoder", activeModel: "Qwen4-Max", activeEffort: "max" };
+  const backendTag = prefs.defaultBackend === "codex" ? "Codex" : "Qoder";
 
   md.appendMarkdown(
     `### ${snapshot.rank.badge} Ligong · ${snapshot.rank.title} \`Lv.${snapshot.rank.level}\`\n\n`
   );
   md.appendMarkdown(
-    `${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [🎮 打开力工工坊](${cmdUri("ligong.openStudio")})\n\n`
+    `${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [🎮 力工工坊](${cmdUri("ligong.openStudio")})\n\n`
+  );
+  md.appendMarkdown(
+    `⚙️ **引擎**：\`${escapeMd(prefs.activeModel)}\` (${backendTag} · \`${escapeMd(prefs.activeEffort)}\`) &nbsp;·&nbsp; [🎛️ 换模型](${cmdUri("ligong.switchModel")})\n\n`
   );
 
   if (snapshot.todayStats.tasks > 0 || snapshot.allTimeStats.tasks > 0) {
     md.appendMarkdown(
       `📊 **今日**：${snapshot.todayStats.tasks} 单 / ${snapshot.todayStats.turns} 轮 (**~${formatTokenShort(snapshot.todayStats.contextTokens)}**) &nbsp;·&nbsp; ` +
-      `**累计**：~${formatTokenShort(snapshot.allTimeStats.contextTokens)} tok\n\n`
+      `**累计**：~${formatTokenShort(snapshot.allTimeStats.contextTokens)} tok &nbsp;·&nbsp; [详单](${cmdUri("ligong.showStats")})\n\n`
     );
   }
 
@@ -102,9 +111,9 @@ function buildHoverMarkdown(snapshot) {
     for (const job of snapshot.activeJobs.slice(0, 4)) {
       const tag = job.readOnly ? "🔍 只读" : "🔨 编码";
       const traceLink = `[📄 Trace](${cmdUri("ligong.openProgress", job.progressFile)})`;
-      const watchLink = `[📺 盯盘](${cmdUri("ligong.watchTerminal", job.taskId)})`;
+      const watchLink = `[📡 面板盯盘](${cmdUri("ligong.watchTask", job.taskId)})`;
       md.appendMarkdown(
-        `- **\`${escapeMd(job.label)}\`** (${tag} · **${job.turns} 轮** · ${job.durationCoarse}) — ${traceLink} · ${watchLink}  \n` +
+        `- **\`${escapeMd(job.label)}\`** (${tag} · \`${escapeMd(job.model)}\` · **${job.turns} 轮** · ${job.durationCoarse}) — ${watchLink} · ${traceLink}  \n` +
         `  <sub>${escapeMd(job.lastActivity)}</sub>\n`
       );
     }
@@ -112,7 +121,7 @@ function buildHoverMarkdown(snapshot) {
   } else {
     md.appendMarkdown(
       snapshot.enabled
-        ? `_🍵 4 个小工位正在泡茶待命，点「打开力工工坊」查看微缩工位与段位账本。_\n\n`
+        ? `_🍵 4 个小工位正在泡茶待命，点「力工工坊」直切模型或查看实时工位。_\n\n`
         : `_🏖️ 全员休假中，点击上方「唤醒上工」恢复自动省额度模式。_\n\n`
     );
   }
@@ -134,7 +143,7 @@ function buildHoverMarkdown(snapshot) {
       const icon = job.status === "completed" ? "✅" : job.status === "timeout" ? "⏱️" : "❌";
       const hint = job.offloadHint ? ` · \`${escapeMd(job.offloadHint)}\`` : "";
       md.appendMarkdown(
-        `- ${icon} **\`${escapeMd(job.label)}\`** — ${job.turns}轮 / ${formatDurationShort(job.durationSeconds)}${hint} · [Trace](${cmdUri("ligong.openProgress", job.progressFile)})\n`
+        `- ${icon} **\`${escapeMd(job.label)}\`** (\`${escapeMd(job.model)}\`) — ${job.turns}轮 / ${formatDurationShort(job.durationSeconds)}${hint} · [流](${cmdUri("ligong.watchTask", job.taskId)}) · [Trace](${cmdUri("ligong.openProgress", job.progressFile)})\n`
       );
     }
   }
@@ -149,27 +158,86 @@ function makeNonce() {
 function activate(context) {
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
   statusBar.name = "Ligong Worker Studio";
-  // Clicking the status bar opens the playful Webview Studio directly!
   statusBar.command = "ligong.openStudio";
   context.subscriptions.push(statusBar);
 
+  const { stateFile, runsDir, modelsCacheFile } = resolvePaths();
+  let focusedStreamTaskId = null;
   let lastSnapshot = readSnapshot();
   let lastBarText = "";
   let lastBarTone = "";
   let lastTooltipSig = "";
   let pollTimer = null;
+  let currentPollMs = POLL_IDLE_MS;
   let debounceTimer = null;
+  let backgroundModelSyncDone = false;
 
   const webviews = new Set();
   let standalonePanel = null;
 
-  function broadcastToWebviews(snap) {
+  function postToWebviews(payload) {
     for (const wv of webviews) {
       try {
-        wv.postMessage({ type: "snapshot", snapshot: snap });
+        wv.postMessage(payload);
       } catch {
         // ignore disposed webviews
       }
+    }
+  }
+
+  async function syncQoderModelsInBackground(notifyWebview = false) {
+    try {
+      const { parsed } = await runLigongCli(["models"]);
+      if (parsed && Array.isArray(parsed.models) && parsed.models.length > 0) {
+        saveModelsCache(modelsCacheFile, parsed.models);
+        render();
+        if (notifyWebview) {
+          postToWebviews({ type: "modelsRefreshed", ok: true, count: parsed.models.length });
+        }
+        return;
+      }
+      if (notifyWebview) {
+        postToWebviews({ type: "modelsRefreshed", ok: false, error: "未读取到新模型" });
+      }
+    } catch (err) {
+      if (notifyWebview) {
+        postToWebviews({ type: "modelsRefreshed", ok: false, error: err.message });
+      }
+    }
+  }
+
+  function maybeAutoRefreshModelsOnce() {
+    if (backgroundModelSyncDone) return;
+    backgroundModelSyncDone = true;
+    try {
+      if (fs.existsSync(modelsCacheFile)) {
+        const ageMs = Date.now() - fs.statSync(modelsCacheFile).mtimeMs;
+        if (ageMs < 24 * 3600 * 1000) return;
+      }
+    } catch {
+      // proceed to sync
+    }
+    syncQoderModelsInBackground(false);
+  }
+
+  async function executeWorktreeOpDirect(kind, taskId) {
+    const opKey = `${kind}:${taskId}`;
+    try {
+      const args = kind === "merge" ? ["merge", taskId] : ["clean", taskId, "--force"];
+      const { parsed } = await runLigongCli(args);
+      render();
+      const message = kind === "merge"
+        ? `✅ 已合并 ${taskId}${parsed && parsed.merged_commit ? ` (${String(parsed.merged_commit).slice(0, 7)})` : ""}`
+        : `🧹 已清理 ${taskId} 隔离目录`;
+      postToWebviews({ type: "opDone", ok: true, opKey, message });
+    } catch (err) {
+      render();
+      postToWebviews({
+        type: "opDone",
+        ok: false,
+        opKey,
+        message: `${kind === "merge" ? "合并" : "清理"}失败: ${err.message}`,
+      });
     }
   }
 
@@ -177,32 +245,42 @@ function activate(context) {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
       case "ready":
-        broadcastToWebviews(readSnapshot());
+        maybeAutoRefreshModelsOnce();
+        postToWebviews({ type: "snapshot", snapshot: readSnapshot({ streamTaskId: focusedStreamTaskId }) });
         break;
       case "toggleMode":
         vscode.commands.executeCommand("ligong.toggleMode");
         break;
+      case "setPreferences": {
+        const prefs = writeWorkerPreferences(stateFile, msg.patch || {});
+        render();
+        vscode.window.setStatusBarMessage(
+          `⚙️ 力工默认引擎已切至: ${prefs.activeModel} (${prefs.defaultBackend} · ${prefs.activeEffort})`,
+          3500
+        );
+        break;
+      }
+      case "refreshModels":
+        syncQoderModelsInBackground(true);
+        break;
+      case "selectStreamTask":
+        focusedStreamTaskId = msg.taskId || null;
+        render();
+        break;
       case "openProgress":
         vscode.commands.executeCommand("ligong.openProgress", msg.filePath);
         break;
-      case "watchTerminal":
-        vscode.commands.executeCommand("ligong.watchTerminal", msg.taskId);
+      case "mergeJobDirect":
+        if (msg.taskId) executeWorktreeOpDirect("merge", msg.taskId);
         break;
-      case "mergeJob":
-        vscode.commands.executeCommand("ligong.mergeJob", msg.taskId);
-        break;
-      case "cleanJob":
-        vscode.commands.executeCommand("ligong.cleanJob", msg.taskId);
-        break;
-      case "showStats":
-        vscode.commands.executeCommand("ligong.showStats");
+      case "cleanJobDirect":
+        if (msg.taskId) executeWorktreeOpDirect("clean", msg.taskId);
         break;
       default:
         break;
     }
   }
 
-  // Register Activity Bar / Sidebar Webview View
   const studioProvider = {
     resolveWebviewView(webviewView) {
       const wv = webviewView.webview;
@@ -211,6 +289,7 @@ function activate(context) {
       webviews.add(wv);
       wv.onDidReceiveMessage(handleWebviewMessage);
       webviewView.onDidDispose(() => webviews.delete(wv));
+      maybeAutoRefreshModelsOnce();
       wv.postMessage({ type: "snapshot", snapshot: lastSnapshot });
     },
   };
@@ -220,20 +299,26 @@ function activate(context) {
     })
   );
 
+  function scheduleAdaptivePoll(hasActiveWork) {
+    const targetMs = hasActiveWork ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+    if (pollTimer && targetMs === currentPollMs) return;
+    if (pollTimer) clearInterval(pollTimer);
+    currentPollMs = targetMs;
+    pollTimer = setInterval(render, currentPollMs);
+  }
+
   function render() {
-    lastSnapshot = readSnapshot();
+    lastSnapshot = readSnapshot({ streamTaskId: focusedStreamTaskId });
     const showToday = vscode.workspace
       .getConfiguration("ligong")
       .get("showTodaySavingsInStatusBar", true);
     const pres = formatStatusBarPresentation(lastSnapshot, showToday);
 
-    // Only mutate StatusBar properties when value ACTUALLY changed -> zero DOM repaint jitter!
     if (pres.text !== lastBarText) {
       statusBar.text = pres.text;
       lastBarText = pres.text;
     }
     if (pres.tone !== lastBarTone) {
-      // Never set jarring warningBackground — keep subtle native capsule like Codex / GitLens
       statusBar.backgroundColor = undefined;
       statusBar.color = pres.tone === "off"
         ? new vscode.ThemeColor("disabledForeground")
@@ -248,7 +333,8 @@ function activate(context) {
     }
 
     statusBar.show();
-    broadcastToWebviews(lastSnapshot);
+    postToWebviews({ type: "snapshot", snapshot: lastSnapshot });
+    scheduleAdaptivePoll(lastSnapshot.activeJobs.length > 0);
   }
 
   function requestRefreshDebounced() {
@@ -259,8 +345,6 @@ function activate(context) {
     }, WATCH_DEBOUNCE_MS);
   }
 
-  // Watch ONLY lightweight state transitions (state.json dir & runs/.active dir), debounced!
-  const { stateFile, runsDir } = resolvePaths();
   for (const watchDir of [path.dirname(stateFile), path.join(runsDir, ".active")]) {
     try {
       fs.mkdirSync(watchDir, { recursive: true, mode: 0o700 });
@@ -271,7 +355,7 @@ function activate(context) {
     }
   }
 
-  pollTimer = setInterval(render, POLL_MS);
+  scheduleAdaptivePoll(false);
   context.subscriptions.push({
     dispose: () => {
       if (pollTimer) clearInterval(pollTimer);
@@ -290,50 +374,120 @@ function activate(context) {
         4000
       );
     } catch (err) {
+      render();
       vscode.window.showErrorMessage(`Ligong 切换模式失败: ${err.message}`);
     }
   }
 
-  context.subscriptions.push(
-    vscode.commands.registerCommand("ligong.openStudio", async () => {
-      // Prefer revealing the sidebar Studio view; fall back to a sleek beside-editor panel if unavailable
-      try {
-        await vscode.commands.executeCommand("ligong.studioView.focus");
-        render();
-        return;
-      } catch {
-        // Fallback panel
-      }
+  async function revealStudio(options = {}) {
+    if (options.focusTaskId) {
+      focusedStreamTaskId = options.focusTaskId;
+    }
+    let focusedSidebar = false;
+    try {
+      await vscode.commands.executeCommand("ligong.studioView.focus");
+      focusedSidebar = true;
+    } catch {
+      focusedSidebar = false;
+    }
+
+    if (!focusedSidebar) {
       if (standalonePanel) {
         standalonePanel.reveal(vscode.ViewColumn.Beside);
-        render();
-        return;
+      } else {
+        standalonePanel = vscode.window.createWebviewPanel(
+          "ligongStudioPanel",
+          "⚡ Ligong 力工工坊",
+          vscode.ViewColumn.Beside,
+          { enableScripts: true, retainContextWhenHidden: true }
+        );
+        standalonePanel.webview.html = buildStudioHtml(makeNonce());
+        webviews.add(standalonePanel.webview);
+        standalonePanel.webview.onDidReceiveMessage(handleWebviewMessage);
+        standalonePanel.onDidDispose(() => {
+          webviews.delete(standalonePanel.webview);
+          standalonePanel = null;
+        });
       }
-      standalonePanel = vscode.window.createWebviewPanel(
-        "ligongStudioPanel",
-        "⚡ Ligong 力工工坊",
-        vscode.ViewColumn.Beside,
-        { enableScripts: true, retainContextWhenHidden: true }
-      );
-      standalonePanel.webview.html = buildStudioHtml(makeNonce());
-      webviews.add(standalonePanel.webview);
-      standalonePanel.webview.onDidReceiveMessage(handleWebviewMessage);
-      standalonePanel.onDidDispose(() => {
-        webviews.delete(standalonePanel.webview);
-        standalonePanel = null;
-      });
-      render();
+    }
+
+    render();
+    if (options.focusTaskId) {
+      setTimeout(() => postToWebviews({ type: "focusTask", taskId: options.focusTaskId }), 80);
+    }
+    if (options.expandStats) {
+      setTimeout(() => postToWebviews({ type: "expandStats" }), 80);
+    }
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("ligong.openStudio", async (arg) => {
+      if (typeof arg === "string" && arg) {
+        await revealStudio({ focusTaskId: arg });
+      } else if (arg && typeof arg === "object") {
+        await revealStudio(arg);
+      } else {
+        await revealStudio();
+      }
     }),
     vscode.commands.registerCommand("ligong.turnOn", () => setMode(true)),
     vscode.commands.registerCommand("ligong.turnOff", () => setMode(false)),
     vscode.commands.registerCommand("ligong.toggleMode", () => {
-      const snap = readSnapshot();
+      const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
       return setMode(!snap.enabled);
+    }),
+    vscode.commands.registerCommand("ligong.switchModel", async () => {
+      const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
+      const items = [];
+      for (const m of snap.catalogs.qoderModels) {
+        const isCurrent = snap.prefs.defaultBackend === "qoder" && snap.prefs.qoderModel === m.id;
+        items.push({
+          label: `${isCurrent ? "$(check) " : "$(zap) "}${m.id}`,
+          description: m.label.includes("·") ? m.label.split("·").slice(1).join("·").trim() : "Qoder Worker",
+          backend: "qoder",
+          model: m.id,
+        });
+      }
+      for (const m of snap.catalogs.codexModels) {
+        const isCurrent = snap.prefs.defaultBackend === "codex" && snap.prefs.codexModel === m.id;
+        items.push({
+          label: `${isCurrent ? "$(check) " : "$(hubot) "}${m.id || "Codex 默认配置"}`,
+          description: "Codex Worker",
+          backend: "codex",
+          model: m.id,
+        });
+      }
+      const pickedModel = await vscode.window.showQuickPick(items, {
+        title: "⚙️ 切换 Ligong 默认力工模型 (秒级生效，无需终端)",
+        placeHolder: `当前：${snap.prefs.activeModel} (${snap.prefs.defaultBackend} · ${snap.prefs.activeEffort})`,
+      });
+      if (!pickedModel) return;
+
+      const curEff = pickedModel.backend === "codex" ? snap.prefs.codexEffort : snap.prefs.qoderEffort;
+      const effItems = EFFORT_OPTIONS.map((e) => ({
+        label: `${e.id === curEff ? "$(check) " : ""}${e.id}`,
+        description: e.id === "max" ? "满血深度思考 (默认推荐)" : "推理强度",
+        effort: e.id,
+      }));
+      const pickedEffort = await vscode.window.showQuickPick(effItems, {
+        title: `🧠 选择 ${pickedModel.model || "Codex"} 的默认推理强度`,
+      });
+      const patch = {
+        backend: pickedModel.backend,
+        model: pickedModel.model,
+      };
+      if (pickedEffort) patch.effort = pickedEffort.effort;
+      const nextPrefs = writeWorkerPreferences(stateFile, patch);
+      render();
+      vscode.window.setStatusBarMessage(
+        `✅ 力工默认模型已切至 ${nextPrefs.activeModel} (${nextPrefs.activeEffort})`,
+        4000
+      );
     }),
     vscode.commands.registerCommand("ligong.openProgress", async (filePath) => {
       let target = filePath;
       if (!target) {
-        const snap = readSnapshot();
+        const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
         const latest = snap.activeJobs[0] || snap.recentJobs[0];
         target = latest && latest.progressFile;
       }
@@ -344,20 +498,19 @@ function activate(context) {
       const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
       await vscode.window.showTextDocument(doc, { preview: true });
     }),
-    vscode.commands.registerCommand("ligong.watchTerminal", (taskId) => {
-      const bin = resolveLigongBin();
-      const quoted = bin.includes(" ") ? `"${bin}"` : bin;
-      const cmd = taskId ? `${quoted} watch ${taskId}` : `${quoted} watch`;
-      const term = vscode.window.createTerminal({ name: taskId ? `⚡ Ligong (${taskId})` : "⚡ Ligong Watch" });
-      term.show(true);
-      term.sendText(cmd, true);
+    // Zero-terminal live stream inspector inside Studio!
+    vscode.commands.registerCommand("ligong.watchTask", async (taskId) => {
+      const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
+      const fallback = (snap.activeJobs[0] || snap.recentJobs[0] || {}).taskId || null;
+      await revealStudio({ focusTaskId: taskId || fallback });
     }),
-    vscode.commands.registerCommand("ligong.showStats", () => {
-      const bin = resolveLigongBin();
-      const quoted = bin.includes(" ") ? `"${bin}"` : bin;
-      const term = vscode.window.createTerminal({ name: "📊 Ligong Stats" });
-      term.show(true);
-      term.sendText(`${quoted} stats --days 7`, true);
+    vscode.commands.registerCommand("ligong.watchTerminal", async (taskId) => {
+      // Redirect legacy command to the in-app Studio Live Stream Drawer (zero terminal!)
+      await vscode.commands.executeCommand("ligong.watchTask", taskId);
+    }),
+    // Zero-terminal inline stats telemetry view inside Studio!
+    vscode.commands.registerCommand("ligong.showStats", async () => {
+      await revealStudio({ expandStats: true });
     }),
     vscode.commands.registerCommand("ligong.mergeJob", async (taskId) => {
       if (!taskId) return;
@@ -367,15 +520,7 @@ function activate(context) {
         "合并 (Merge)"
       );
       if (choice !== "合并 (Merge)") return;
-      try {
-        const { parsed } = await runLigongCli(["merge", taskId]);
-        render();
-        vscode.window.showInformationMessage(
-          `✅ 已合并 ${taskId}${parsed && parsed.merged_commit ? ` (${String(parsed.merged_commit).slice(0, 7)})` : ""}`
-        );
-      } catch (err) {
-        vscode.window.showErrorMessage(`合并 ${taskId} 失败: ${err.message}`);
-      }
+      await executeWorktreeOpDirect("merge", taskId);
     }),
     vscode.commands.registerCommand("ligong.cleanJob", async (taskId) => {
       if (!taskId) return;
@@ -384,31 +529,30 @@ function activate(context) {
         "确认清理"
       );
       if (choice !== "确认清理") return;
-      try {
-        await runLigongCli(["clean", taskId, "--force"]);
-        render();
-        vscode.window.showInformationMessage(`🧹 已清理 ${taskId} 的 worktree`);
-      } catch (err) {
-        vscode.window.showErrorMessage(`清理 ${taskId} 失败: ${err.message}`);
-      }
+      await executeWorktreeOpDirect("clean", taskId);
     }),
     vscode.commands.registerCommand("ligong.stopJob", async (taskId) => {
       if (!taskId) return;
       try {
         await runLigongCli(["stop", taskId]);
         render();
-        vscode.window.showInformationMessage(`🛑 已向 ${taskId} 发送停止信号`);
+        vscode.window.setStatusBarMessage(`🛑 已向 ${taskId} 发送停止信号`, 3500);
       } catch (err) {
         vscode.window.showErrorMessage(`停止 ${taskId} 失败: ${err.message}`);
       }
     }),
     vscode.commands.registerCommand("ligong.quickMenu", async () => {
-      const snap = readSnapshot();
+      const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
       const items = [
         {
-          label: "$(Broadcast) 打开「力工工坊」可视化侧边栏",
+          label: "$(broadcast) 打开「力工工坊」可视化面板",
           description: `${snap.rank.badge} ${snap.rank.title} Lv.${snap.rank.level}`,
           run: () => vscode.commands.executeCommand("ligong.openStudio"),
+        },
+        {
+          label: "$(settings-gear) 切换力工默认模型与推理强度",
+          description: `当前：${snap.prefs.activeModel} (${snap.prefs.defaultBackend} · ${snap.prefs.activeEffort})`,
+          run: () => vscode.commands.executeCommand("ligong.switchModel"),
         },
         snap.enabled
           ? {
@@ -422,7 +566,7 @@ function activate(context) {
               run: () => setMode(true),
             },
         {
-          label: "$(graph) 查看近 7 天节省与工作量统计",
+          label: "$(graph) 查看各模型账单与分担详单 (内嵌面板)",
           description: `累计分担 ~${formatTokenShort(snap.allTimeStats.contextTokens)} tok`,
           run: () => vscode.commands.executeCommand("ligong.showStats"),
         },

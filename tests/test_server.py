@@ -29,7 +29,9 @@ class TestQoderMcpServer(unittest.TestCase):
             self.assertEqual(_resolve_model("MiniMax-M4"), "MiniMax-M4")
         with mock.patch.dict(os.environ, {"QODER_DEFAULT_MODEL": ""}):
             self.assertIsNone(_resolve_model(None))
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(
+            os.environ, {"LIGONG_STATE_FILE": "/nonexistent/ligong-state.json"}, clear=False
+        ):
             os.environ.pop("QODER_DEFAULT_MODEL", None)
             self.assertEqual(_resolve_model(None), DEFAULT_MODEL_FALLBACK)
 
@@ -39,7 +41,9 @@ class TestQoderMcpServer(unittest.TestCase):
             self.assertEqual(_resolve_reasoning_effort("low"), "low")
         with mock.patch.dict(os.environ, {"QODER_DEFAULT_REASONING_EFFORT": ""}):
             self.assertIsNone(_resolve_reasoning_effort(None))
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(
+            os.environ, {"LIGONG_STATE_FILE": "/nonexistent/ligong-state.json"}, clear=False
+        ):
             os.environ.pop("QODER_DEFAULT_REASONING_EFFORT", None)
             self.assertEqual(_resolve_reasoning_effort(None), DEFAULT_REASONING_EFFORT_FALLBACK)
 

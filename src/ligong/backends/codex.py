@@ -15,7 +15,12 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib  # type: ignore[no-redef]
 
-from ..config import DEFAULT_EFFICIENCY_PROMPT, VALID_PERMISSION_MODES, trace_enabled
+from ..config import (
+    DEFAULT_EFFICIENCY_PROMPT,
+    VALID_PERMISSION_MODES,
+    read_persisted_preferences,
+    trace_enabled,
+)
 from ..jobs import append_progress_entry
 from ..tasks import _emit_task_event, _write_task_meta
 
@@ -447,6 +452,9 @@ class CodexBackend:
         env_model = os.environ.get("LIGONG_CODEX_MODEL")
         if env_model is not None:
             return env_model.strip() or None
+        saved = read_persisted_preferences().get("codex_model")
+        if isinstance(saved, str) and saved.strip():
+            return saved.strip()
         return None
 
     def resolve_reasoning_effort(self, effort: str | None) -> str | None:
@@ -455,6 +463,10 @@ class CodexBackend:
         env_effort = os.environ.get("LIGONG_CODEX_REASONING_EFFORT")
         if env_effort is not None:
             return env_effort.strip() or None
+        saved = read_persisted_preferences().get("codex_reasoning_effort")
+        if isinstance(saved, str) and saved.strip():
+            val = saved.strip()
+            return None if val.lower() in ("none", "off", "default") else val
         return None
 
     def _assemble_command(

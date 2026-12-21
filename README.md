@@ -336,16 +336,18 @@ ligong stats --stats-file /path/to/stats.jsonl
 | **Antigravity** | `ligong setup antigravity`<br/>`ligong setup antigravity --no-hooks` | `~/.gemini/GEMINI.md`（Phase 0 默认委派规则）+ `~/.gemini/config/skills/qoder-worker/SKILL.md` + `~/.gemini/config/plugins/ligong-orchestrator/`（`hooks.json` 运行时拦截内置子代理 & 防长会话失忆提醒） | `ligong stats --brain antigravity` |
 | **VS Code Codex / Codex CLI** | `ligong setup codex`<br/>`ligong setup codex --with-mcp` | `~/.codex/AGENTS.md` + `~/.codex/skills/qoder-worker/SKILL.md`（`--with-mcp` 额外写入 `~/.codex/config.toml`） | `ligong stats --brain codex` |
 | **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
-| **VS Code / Cursor 状态栏** | `ligong setup vscode` | 零依赖打包并安装 `vscode-ligong` 状态栏胶囊插件（`⚡ 待命` / `🏃 搬砖中` / `☕ 摸鱼 OFF` + 悬浮控制台） | 悬停 / 点击胶囊直达 |
+| **VS Code / Cursor 工坊面板** | `ligong setup vscode` | 零依赖打包并安装 `vscode-ligong` 状态栏胶囊与微缩工坊侧边栏（直切模型/推理强度、内嵌实时思考流、各模型账单详单、零终端弹窗） | 悬停 / 点击胶囊直达 |
 
-### 全局一键开关（配额充裕 vs 省额度模式切换）
+### 全局一键开关与默认模型切换
 
-当主模型额度充裕、希望追求极致响应速度时，可随时一键暂停全局自动委派（仅替换 `<!-- QODER_WORKER_START/END -->` 块并静默运行时 Hook，保留所有其他自定义规则；手动显式执行 `ligong run` 仍正常可用）：
+当主模型额度充裕、希望追求极致响应速度时，或需要切换默认力工模型/后端时，可在 VS Code「力工工坊」侧边栏一键点选，也可通过命令行切换（保留所有自定义规则）：
 
 ```bash
-ligong off          # ⏸️ 切回主大脑直做模式（全速、停用自动委派与运行时 Hook）
-ligong on           # ⚡ 恢复全局自动委派模式（恢复 Phase-0 规则与运行时 Hook）
-ligong mode         # 🔍 查看当前全局模式状态（也支持 ligong mode toggle）
+ligong off                        # ⏸️ 切回主大脑直做模式（全速、停用自动委派与运行时 Hook）
+ligong on                         # ⚡ 恢复全局自动委派模式（恢复 Phase-0 规则与运行时 Hook）
+ligong mode                       # 🔍 查看当前全局模式与默认模型状态
+ligong model Ultimate -e max      # ⚙️ 切换默认力工模型与推理强度（持久化至 ~/.config/ligong/state.json）
+ligong model --reset              # 🔄 恢复内置默认模型配置（Qwen4-Max · max）
 ```
 
 <details>
