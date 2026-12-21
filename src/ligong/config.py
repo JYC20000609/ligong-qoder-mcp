@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-DEFAULT_MODEL_FALLBACK = "Qwen4-Max"
-DEFAULT_REASONING_EFFORT_FALLBACK = "max"
+DEFAULT_MODEL_FALLBACK = "Auto"
+DEFAULT_REASONING_EFFORT_FALLBACK = "auto"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300
 DEFAULT_MAX_RUNTIME_SECONDS = 3600
 DEFAULT_EFFICIENCY_PROMPT = (
@@ -18,8 +18,9 @@ DEFAULT_EFFICIENCY_PROMPT = (
     "2. Script bulk checks in ONE Bash call: whenever inspecting, comparing, or querying >3 files, directories, "
     "git branches/repos, URLs, SQL tables, or log files, NEVER issue separate Bash/Read calls one by one across many turns — "
     "write ONE inline `python3 -c` script or shell loop to gather all facts in a single turn.\n"
-    "3. Keep stdout concise: filter or aggregate command output in-script (`head`/`tail` or Python summary) "
-    "so large raw output never bloats subsequent context prefill; never run recursive grep over binary, database, or archive dirs.\n"
+    "3. Keep stdout concise and stay in workspace: filter or aggregate command output in-script (`head`/`tail` or Python summary) "
+    "so large raw output never bloats subsequent context prefill; never run recursive grep over binary, database, or archive dirs, "
+    "and NEVER run filesystem-wide searches (`find /`) or scan unrelated host directories outside the target workspace unless explicitly requested.\n"
     "4. Execute directly without nested subagents or improvised builds: do NOT spawn internal Agent/Skill tools or run `git add`; "
     "start editing or writing deliverables early once target locations are confirmed, persist incremental report findings early, "
     "NEVER improvise Docker/container/cross-workspace native builds (`docker run`, full CMake/colcon/bazel builds) or hunt external "
@@ -166,8 +167,8 @@ def _build_qoder_command(
         cmd.append("--no-session-persistence")
     if model:
         cmd.extend(["-m", model])
-    if reasoning_effort:
-        cmd.extend(["--reasoning-effort", reasoning_effort])
+    if reasoning_effort and reasoning_effort.strip().lower() not in ("auto", "default"):
+        cmd.extend(["--reasoning-effort", reasoning_effort.strip()])
     if resume_session_id:
         cmd.extend(["-r", resume_session_id])
 

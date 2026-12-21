@@ -624,8 +624,8 @@ function buildStudioHtml(nonce) {
     if (active.length === 0) {
       qMeta.className = 'sec-meta';
       qMeta.textContent = '0 运行中';
-      const activeModel = snap.prefs ? snap.prefs.activeModel : 'Qwen4-Max';
-      const activeEff = snap.prefs ? snap.prefs.activeEffort : 'max';
+      const activeModel = snap.prefs ? snap.prefs.activeModel : 'Auto';
+      const activeEff = snap.prefs ? snap.prefs.activeEffort : 'auto';
       container.innerHTML = \`
         <div class="idle-bar">
           <span>当前空闲</span>

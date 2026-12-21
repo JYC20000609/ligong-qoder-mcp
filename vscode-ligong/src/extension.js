@@ -85,7 +85,7 @@ function buildHoverMarkdown(snapshot) {
   const toggleAction = snapshot.enabled
     ? `[暂停](${cmdUri("ligong.turnOff")})`
     : `[开启](${cmdUri("ligong.turnOn")})`;
-  const prefs = snapshot.prefs || { defaultBackend: "qoder", activeModel: "Qwen4-Max", activeEffort: "max" };
+  const prefs = snapshot.prefs || { defaultBackend: "qoder", activeModel: "Auto", activeEffort: "auto" };
   const backendTag = prefs.defaultBackend === "codex" ? "Codex" : "Qoder";
 
   md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);

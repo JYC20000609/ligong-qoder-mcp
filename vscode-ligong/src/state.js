@@ -9,10 +9,11 @@ const TOKENS_PER_WORKER_TOOL_CALL = 650;
 const TASK_ID_RE = /^[A-Za-z0-9._-]+$/;
 
 const QODER_MODEL_PRESETS = [
-  { id: "Qwen4-Max", tag: "默认均衡" },
-  { id: "Ultimate", tag: "深度推理" },
-  { id: "Auto", tag: "自动路由" },
+  { id: "Auto", tag: "自动路由 (默认)" },
   { id: "Fast", tag: "极速响应" },
+  { id: "DeepSeek-Flash", tag: "高速编码" },
+  { id: "Qwen4-Max", tag: "均衡全能" },
+  { id: "Ultimate", tag: "深度推理" },
   { id: "Efficient", tag: "轻量高效" },
   { id: "DeepSeek-V4-Pro", tag: "代码推理" },
   { id: "Kimi-K3.1-Pro", tag: "长上下文" },
@@ -21,7 +22,6 @@ const QODER_MODEL_PRESETS = [
   { id: "Cantus", tag: "快速执行" },
   { id: "Qwen3.8-Max", tag: "Qwen 3.8 Max" },
   { id: "Qwen3.8-Flash", tag: "Qwen 3.8 Flash" },
-  { id: "DeepSeek-Flash", tag: "DeepSeek Flash" },
   { id: "GLM-5.3", tag: "GLM 5.3" },
   { id: "GLM-5.3-Flash", tag: "GLM 5.3 Flash" },
   { id: "MiniMax-M4", tag: "MiniMax M4" },
@@ -31,6 +31,7 @@ const QODER_MODEL_PRESETS = [
 ];
 
 const EFFORT_OPTIONS = [
+  { id: "auto", label: "auto" },
   { id: "max", label: "max" },
   { id: "xhigh", label: "xhigh" },
   { id: "high", label: "high" },
@@ -132,8 +133,8 @@ function readWorkerPreferences(stateFile) {
   const defaultBackend = String(data.default_backend || "qoder").trim().toLowerCase() === "codex"
     ? "codex"
     : "qoder";
-  const qoderModel = String(data.default_model || "").trim() || "Qwen4-Max";
-  const qoderEffort = String(data.default_reasoning_effort || "").trim() || "max";
+  const qoderModel = String(data.default_model || "").trim() || "Auto";
+  const qoderEffort = String(data.default_reasoning_effort || "").trim() || "auto";
   const codexModel = String(data.codex_model || "").trim();
   const codexEffort = String(data.codex_reasoning_effort || "").trim() || "high";
   const activeModel = defaultBackend === "codex" ? (codexModel || "Codex Default") : qoderModel;
@@ -349,7 +350,7 @@ function accumulateBucket(bucket, obj, ctx, turns, tools, durSec) {
   bucket.durationSeconds += durSec;
   bucket.contextTokens += ctx;
 
-  const modelName = String(obj.model || "Qwen4-Max").trim() || "Qwen4-Max";
+  const modelName = String(obj.model || "Auto").trim() || "Auto";
   let mRec = bucket._models.get(modelName);
   if (!mRec) {
     mRec = {
@@ -656,7 +657,7 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
     label: (meta && meta.label) || src.label || taskId,
     status,
     backend: src.backend || (meta && meta.backend) || "qoder",
-    model: src.model || (meta && meta.model) || "Qwen4-Max",
+    model: src.model || (meta && meta.model) || "Auto",
     turns: Number(src.turns_completed || (meta && meta.turns_completed) || 0),
     durationSeconds,
     durationCoarse: formatDurationCoarse(durationSeconds),

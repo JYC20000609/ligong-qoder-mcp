@@ -319,7 +319,8 @@ class TestSetupBrain(unittest.TestCase):
                 # Reset restores built-in defaults
                 set_worker_preferences(reset=True, home_dir=home, env=env)
                 self.assertEqual(resolve_backend_name(None), "qoder")
-                self.assertEqual(_resolve_model(None), "Qwen4-Max")
+                self.assertEqual(_resolve_model(None), "Auto")
+                self.assertEqual(_resolve_reasoning_effort(None), "auto")
                 parser = build_parser()
                 self.assertEqual(parser.parse_args(["model"]).command, "model")
 

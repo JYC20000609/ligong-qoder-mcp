@@ -1128,7 +1128,7 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default=None,
-        help="New default worker model (e.g. Qwen4-Max, Ultimate, Auto, Fast, DeepSeek-V4-Pro).",
+        help="New default worker model (e.g. Auto, Fast, DeepSeek-Flash, Qwen4-Max, Ultimate).",
     )
     p_model.add_argument(
         "-b",
@@ -1141,7 +1141,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-e",
         "--effort",
         default=None,
-        help="Default reasoning effort (max / xhigh / high / medium / low / none).",
+        help="Default reasoning effort (auto / max / xhigh / high / medium / low / none).",
     )
     p_model.add_argument(
         "--reset",

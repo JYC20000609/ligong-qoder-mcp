@@ -1,8 +1,8 @@
 {
   "name": "ligong-statusbar",
   "displayName": "Ligong",
-  "description": "Minimalist, zero-terminal orchestrator console & status bar for Ligong: instant Qoder/Codex model & effort switcher, live event stream, per-model telemetry, and worktree controls.",
-  "version": "0.5.1",
+  "description": "Minimalist, zero-terminal orchestrator console & status bar for Ligong: one-click delegation toggle, live event stream, per-model telemetry, and worktree controls.",
+  "version": "0.5.2",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",

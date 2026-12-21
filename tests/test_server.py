@@ -90,6 +90,15 @@ class TestQoderMcpServer(unittest.TestCase):
         ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
         self.assertIn("--no-session-persistence", ro_cmd)
 
+        auto_cmd = _build_qoder_command(
+            "Quick fix",
+            "/tmp/repo",
+            model="Auto",
+            reasoning_effort="auto",
+        )
+        self.assertIn("Auto", auto_cmd)
+        self.assertNotIn("--reasoning-effort", auto_cmd)
+
     def test_build_qoder_command_invalid_permission_mode(self) -> None:
         with self.assertRaises(ValueError):
             _build_qoder_command("hi", "/tmp/repo", permission_mode="invalid")

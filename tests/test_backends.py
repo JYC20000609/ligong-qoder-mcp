@@ -591,7 +591,7 @@ sys.exit(2)
         self.assertEqual(payload["default_reasoning_effort"], "medium")
         self.assertEqual(payload["backends"]["codex"]["default_model"], "codex-custom-model")
         self.assertEqual(payload["backends"]["codex"]["default_reasoning_effort"], "medium")
-        self.assertEqual(payload["backends"]["qoder"]["default_model"], "Qwen4-Max")
+        self.assertEqual(payload["backends"]["qoder"]["default_model"], "Auto")
 
     def test_model_arena_self_check(self) -> None:
         from benchmarks import model_arena

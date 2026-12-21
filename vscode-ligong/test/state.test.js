@@ -44,6 +44,8 @@ test("clean Codicon ON vs OFF presentation and per-model stats breakdown", () =>
   try {
     let snap = readSnapshot({ env: sb.env, homeDir: sb.root });
     assert.equal(snap.enabled, true);
+    assert.equal(snap.prefs.activeModel, "Auto");
+    assert.equal(snap.prefs.activeEffort, "auto");
     assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong");
 
     const now = new Date();

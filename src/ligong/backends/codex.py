@@ -501,8 +501,8 @@ class CodexBackend:
             cmd.extend(mcp_disable_args)
             if model:
                 cmd.extend(["-m", model])
-            if reasoning_effort:
-                cmd.extend(["-c", f"model_reasoning_effort={json.dumps(reasoning_effort)}"])
+            if reasoning_effort and reasoning_effort.strip().lower() not in ("auto", "default"):
+                cmd.extend(["-c", f"model_reasoning_effort={json.dumps(reasoning_effort.strip())}"])
             cmd.extend(["--", resume_session_id, full_prompt])
             return cmd
 
@@ -521,8 +521,8 @@ class CodexBackend:
         cmd.extend(mcp_disable_args)
         if model:
             cmd.extend(["-m", model])
-        if reasoning_effort:
-            cmd.extend(["-c", f"model_reasoning_effort={json.dumps(reasoning_effort)}"])
+        if reasoning_effort and reasoning_effort.strip().lower() not in ("auto", "default"):
+            cmd.extend(["-c", f"model_reasoning_effort={json.dumps(reasoning_effort.strip())}"])
 
         cmd.extend(["--", full_prompt])
         return cmd

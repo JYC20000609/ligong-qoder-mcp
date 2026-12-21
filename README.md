@@ -85,7 +85,7 @@ flowchart LR
     C -->|"单任务 (≤6 文件)"| R["ligong run<br/>独立 Worktree"]
     C -->|"大任务 (>6 文件 / 大 PR)"| BA["ligong batch<br/>单命令并发 2~4 路"]
 
-    R --> Q1["⚙️ qodercli (stream-json)<br/>Qwen4-Max · max"]
+    R --> Q1["⚙️ qodercli (stream-json)<br/>Auto · auto"]
     BA --> Q2["⚙️ Worker A (Worktree / 只读)"]
     BA --> Q3["⚙️ Worker B (Worktree / 只读)"]
     BA --> Q4["⚙️ Worker C (测试 / 复现)"]
@@ -133,7 +133,7 @@ ligong models
 ### 1. 单任务派发 (`ligong run`)
 
 ```bash
-# ✍️ 写代码模式：默认自动建隔离 worktree + qoder 后端 (Qwen4-Max + max 推理)
+# ✍️ 写代码模式：默认自动建隔离 worktree + qoder 后端 (Auto 智能路由 + auto 自适应推理)
 ligong run --cwd /path/to/repo --worktree-name feat-auth \
   "在 src/auth.py 实现 JWT 校验并补全单测，完成后运行 pytest 验证"
 
@@ -298,8 +298,8 @@ ligong stats --stats-file /path/to/stats.jsonl
       "command": "/abs/path/to/ligong-qoder-mcp/.venv/bin/ligong-mcp",
       "env": {
         "QODERCLI_BIN": "/home/user/.local/bin/qodercli",
-        "QODER_DEFAULT_MODEL": "Qwen4-Max",
-        "QODER_DEFAULT_REASONING_EFFORT": "max"
+        "QODER_DEFAULT_MODEL": "Auto",
+        "QODER_DEFAULT_REASONING_EFFORT": "auto"
       }
     }
   }
@@ -347,7 +347,7 @@ ligong off                        # ⏸️ 切回主大脑直做模式（全速�
 ligong on                         # ⚡ 恢复全局自动委派模式（恢复 Phase-0 规则与运行时 Hook）
 ligong mode                       # 🔍 查看当前全局模式与默认模型状态
 ligong model Ultimate -e max      # ⚙️ 切换默认力工模型与推理强度（持久化至 ~/.config/ligong/state.json）
-ligong model --reset              # 🔄 恢复内置默认模型配置（Qwen4-Max · max）
+ligong model --reset              # 🔄 恢复内置默认模型配置（Auto · auto）
 ```
 
 <details>
@@ -375,8 +375,8 @@ ligong model --reset              # 🔄 恢复内置默认模型配置（Qwen4-
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `QODER_DEFAULT_MODEL` | `Qwen4-Max` | 默认调用的 Qoder 模型（显式传 `-m` 可覆盖） |
-| `QODER_DEFAULT_REASONING_EFFORT` | `max` | 默认思考深度（如 `low` / `medium` / `high` / `xhigh` / `max`，置空则不传） |
+| `QODER_DEFAULT_MODEL` | `Auto` | 默认调用的 Qoder 模型（显式传 `-m` 可覆盖） |
+| `QODER_DEFAULT_REASONING_EFFORT` | `auto` | 默认思考深度（`auto` 沿用模型原生自适应推理预算；显式设 `low` / `medium` / `high` / `xhigh` / `max` / `none` 可覆盖） |
 | `QODERCLI_BIN` | 自动探测 `PATH` / `~/.local/bin/qodercli` | 自定义 `qodercli` 可执行文件路径 |
 | `LIGONG_DEFAULT_BACKEND` | `qoder` | 默认 Worker 后端（支持 `qoder` / `codex`，命令行 `-b` / `--backend` 可覆盖；`batch` 支持逐项混编） |
 | `CODEX_BIN` | 自动探测 `PATH` / `~/.local/bin/codex` | 自定义 `codex` CLI 路径（使用 `--backend codex` 时生效） |
