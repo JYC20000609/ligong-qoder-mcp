@@ -89,9 +89,6 @@ function buildHoverMarkdown(snapshot) {
   const backendTag = prefs.defaultBackend === "codex" ? "Codex" : "Qoder";
 
   md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);
-  md.appendMarkdown(
-    `$(settings-gear) 引擎：\`${escapeMd(prefs.activeModel)}\` (${backendTag} · \`${escapeMd(prefs.activeEffort)}\`) &nbsp;·&nbsp; [切换模型](${cmdUri("ligong.switchModel")})\n\n`
-  );
 
   if (snapshot.todayStats.tasks > 0 || snapshot.allTimeStats.tasks > 0) {
     md.appendMarkdown(

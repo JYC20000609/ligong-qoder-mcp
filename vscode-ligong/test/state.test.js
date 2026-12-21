@@ -183,10 +183,10 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.equal(cleanActivity("turn 5: thinking:Checking edge cases"), "Thinking · Checking edge cases");
 
   const html = buildStudioHtml("nonce123");
-  assert.match(html, /后端引擎/);
-  assert.match(html, /modelSelect/);
+  assert.match(html, /运行队列/);
   assert.match(html, /liveDrawer/);
   assert.match(html, /statsDrawer/);
+  assert.doesNotMatch(html, /modelSelect/);
   assert.doesNotMatch(html, /赛博鲁班|不朽力神|枸杞|摸鱼|小剧场/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");

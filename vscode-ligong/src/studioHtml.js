@@ -340,40 +340,6 @@ function buildStudioHtml(nonce) {
           <span id="toggleText">已开启</span>
         </button>
       </div>
-
-      <div class="divider"></div>
-
-      <div class="engine-grid">
-        <div class="ctrl-row">
-          <div style="display:flex;align-items:center;gap:8px">
-            <span class="ctrl-lbl">后端引擎</span>
-            <div class="seg" id="backendSwitch">
-              <button class="seg-btn active" data-backend="qoder">Qoder</button>
-              <button class="seg-btn" data-backend="codex">Codex</button>
-            </div>
-          </div>
-          <span class="saved-hint" id="savedBadge">已保存</span>
-        </div>
-
-        <div class="ctrl-row">
-          <select class="select-ctrl" id="modelSelect" title="默认 Worker 模型"></select>
-          <button class="icon-btn" id="refreshModelsBtn" title="同步本机可用模型列表">
-            <svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
-            </svg>
-          </button>
-        </div>
-
-        <div class="ctrl-row hidden" id="customModelRow">
-          <input class="text-ctrl" id="customModelInput" placeholder="输入模型 ID 回车保存" />
-          <button class="ghost-btn primary" id="saveCustomModelBtn">保存</button>
-        </div>
-
-        <div class="ctrl-row">
-          <span class="ctrl-lbl">推理强度</span>
-          <div class="eff-group" id="effortPills"></div>
-        </div>
-      </div>
     </div>
 
     <!-- 2. Active Worker Queue + Inline Stream Drawer -->
@@ -515,57 +481,6 @@ function buildStudioHtml(nonce) {
     vscode.postMessage({ type: 'toggleMode' });
   });
 
-  document.getElementById('backendSwitch').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-backend]');
-    if (!btn) return;
-    const backend = btn.getAttribute('data-backend');
-    vscode.postMessage({ type: 'setPreferences', patch: { backend } });
-    flashSaved('已切至 ' + (backend === 'codex' ? 'Codex' : 'Qoder'));
-  });
-
-  const modelSelect = document.getElementById('modelSelect');
-  const customRow = document.getElementById('customModelRow');
-  const customInput = document.getElementById('customModelInput');
-
-  modelSelect.addEventListener('change', () => {
-    const val = modelSelect.value;
-    if (val === '__custom__') {
-      customRow.classList.remove('hidden');
-      customInput.focus();
-      return;
-    }
-    customRow.classList.add('hidden');
-    vscode.postMessage({ type: 'setPreferences', patch: { model: val } });
-    flashSaved('已保存');
-  });
-
-  function submitCustomModel() {
-    const v = customInput.value.trim();
-    if (!v) return;
-    customRow.classList.add('hidden');
-    customInput.value = '';
-    vscode.postMessage({ type: 'setPreferences', patch: { model: v } });
-    flashSaved('已保存');
-  }
-  document.getElementById('saveCustomModelBtn').addEventListener('click', submitCustomModel);
-  customInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') submitCustomModel();
-  });
-
-  const refreshBtn = document.getElementById('refreshModelsBtn');
-  refreshBtn.addEventListener('click', () => {
-    refreshBtn.classList.add('spinning');
-    vscode.postMessage({ type: 'refreshModels' });
-  });
-
-  document.getElementById('effortPills').addEventListener('click', (e) => {
-    const pill = e.target.closest('[data-effort]');
-    if (!pill) return;
-    const effort = pill.getAttribute('data-effort');
-    vscode.postMessage({ type: 'setPreferences', patch: { effort } });
-    flashSaved('强度: ' + effort);
-  });
-
   document.getElementById('toggleStatsBtn').addEventListener('click', () => {
     statsExpanded = !statsExpanded;
     document.getElementById('statsDrawer').classList.toggle('hidden', !statsExpanded);
@@ -688,43 +603,6 @@ function buildStudioHtml(nonce) {
     stopStreamBtn.textContent = '停止中…';
     vscode.postMessage({ type: 'stopJobDirect', taskId: selectedStreamTaskId });
   });
-
-  function renderEngineDeck(snap) {
-    const prefs = snap.prefs || { defaultBackend: 'qoder', qoderModel: 'Qwen4-Max', qoderEffort: 'max', codexModel: '', codexEffort: 'high' };
-    const isCodex = prefs.defaultBackend === 'codex';
-
-    document.querySelectorAll('#backendSwitch .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.getAttribute('data-backend') === prefs.defaultBackend);
-    });
-
-    const models = isCodex
-      ? ((snap.catalogs && snap.catalogs.codexModels) || [{ id: '', label: '跟随 Codex 默认配置' }])
-      : ((snap.catalogs && snap.catalogs.qoderModels) || [{ id: 'Qwen4-Max', label: 'Qwen4-Max' }]);
-    const activeVal = isCodex ? (prefs.codexModel || '') : (prefs.qoderModel || 'Qwen4-Max');
-
-    const catSig = prefs.defaultBackend + ':' + models.map((m) => m.id + '=' + m.label).join('|');
-    if (catSig !== lastCatalogSig) {
-      lastCatalogSig = catSig;
-      modelSelect.innerHTML = models
-        .map((m) => \`<option value="\${esc(m.id)}">\${esc(m.label)}</option>\`)
-        .join('') + '<option value="__custom__">自定义模型 ID…</option>';
-    }
-    if (document.activeElement !== modelSelect && modelSelect.value !== '__custom__') {
-      modelSelect.value = activeVal;
-    }
-
-    const activeEffort = isCodex ? (prefs.codexEffort || 'high') : (prefs.qoderEffort || 'max');
-    const effOpts = snap.effortOptions || [
-      { id: 'max', label: 'max' },
-      { id: 'xhigh', label: 'xhigh' },
-      { id: 'high', label: 'high' },
-      { id: 'medium', label: 'med' },
-      { id: 'low', label: 'low' },
-    ];
-    document.getElementById('effortPills').innerHTML = effOpts.map((opt) => \`
-      <button class="eff-pill \${activeEffort === opt.id ? 'active' : ''}" data-effort="\${esc(opt.id)}">\${esc(opt.label)}</button>
-    \`).join('');
-  }
 
   function renderHeaderAndQueue(snap) {
     const enabled = Boolean(snap.enabled);
@@ -942,7 +820,6 @@ function buildStudioHtml(nonce) {
 
   function render(snap) {
     currentSnap = snap;
-    renderEngineDeck(snap);
     renderHeaderAndQueue(snap);
     renderLiveStream(snap);
 
@@ -1052,9 +929,6 @@ function buildStudioHtml(nonce) {
       document.getElementById('statsDrawer').classList.remove('hidden');
       document.getElementById('toggleStatsBtn').textContent = '收起明细';
       if (currentSnap) renderStatsBreakdown(currentSnap);
-    } else if (msg.type === 'modelsRefreshed') {
-      refreshBtn.classList.remove('spinning');
-      showToast(msg.ok ? ('已同步 ' + msg.count + ' 个可用模型') : ('同步提示: ' + msg.error), !msg.ok);
     } else if (msg.type === 'opDone') {
       if (msg.opKey) busyJobOps.delete(msg.opKey);
       showToast(msg.message, !msg.ok);
