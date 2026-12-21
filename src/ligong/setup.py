@@ -833,6 +833,15 @@ def setup_vscode_extension(*, dry_run: bool = False) -> dict[str, Any]:
         if proc.returncode != 0:
             item["error"] = (proc.stderr or proc.stdout).strip()
 
+    # Remove superseded older versions so VS Code / Cursor loads the latest UI cleanly on reload
+    keep_dirname = f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}"
+    for ext_root in (Path.home() / ".vscode" / "extensions", Path.home() / ".cursor" / "extensions"):
+        if not ext_root.is_dir():
+            continue
+        for old_dir in ext_root.glob(f"{pkg['publisher']}.{pkg['name']}-*"):
+            if old_dir.is_dir() and old_dir.name != keep_dirname:
+                shutil.rmtree(old_dir, ignore_errors=True)
+
     return {
         "ok": True,
         "brain": "vscode",

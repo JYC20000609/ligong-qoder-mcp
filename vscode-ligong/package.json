@@ -1,8 +1,8 @@
 {
   "name": "ligong-statusbar",
-  "displayName": "Ligong (力工) — Worker Studio & Status",
-  "description": "Zero-terminal, flicker-free Worker Studio for Ligong (力工): 1-click ON/OFF, instant Qoder/Codex model & effort switcher, in-panel live thinking stream, animated worker desks, and per-model telemetry.",
-  "version": "0.4.1",
+  "displayName": "Ligong",
+  "description": "Minimalist, zero-terminal orchestrator console & status bar for Ligong: instant Qoder/Codex model & effort switcher, live event stream, per-model telemetry, and worktree controls.",
+  "version": "0.5.0",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -38,7 +38,7 @@
       "activitybar": [
         {
           "id": "ligong-studio",
-          "title": "Ligong 力工工坊",
+          "title": "Ligong",
           "icon": "media/sidebar.svg"
         }
       ]
@@ -48,14 +48,14 @@
         {
           "type": "webview",
           "id": "ligong.studioView",
-          "name": "力工小剧场 & 控制台"
+          "name": "控制台"
         }
       ]
     },
     "commands": [
       {
         "command": "ligong.openStudio",
-        "title": "Ligong: Open Worker Studio (力工工坊)",
+        "title": "Ligong: Open Console",
         "category": "Ligong"
       },
       {
@@ -65,7 +65,7 @@
       },
       {
         "command": "ligong.quickMenu",
-        "title": "Ligong: Open Quick Command Menu",
+        "title": "Ligong: Open Quick Menu",
         "category": "Ligong"
       },
       {
@@ -75,17 +75,17 @@
       },
       {
         "command": "ligong.turnOn",
-        "title": "Ligong: Enable Auto-Delegation (Quota-Saver Mode)",
+        "title": "Ligong: Enable Auto-Delegation",
         "category": "Ligong"
       },
       {
         "command": "ligong.turnOff",
-        "title": "Ligong: Pause Auto-Delegation (Brain-Direct Turbo Mode)",
+        "title": "Ligong: Pause Auto-Delegation",
         "category": "Ligong"
       },
       {
         "command": "ligong.watchTask",
-        "title": "Ligong: Inspect Live Thinking Stream in Studio",
+        "title": "Ligong: Inspect Live Stream in Console",
         "category": "Ligong"
       },
       {
@@ -105,17 +105,17 @@
       },
       {
         "command": "ligong.stopJob",
-        "title": "Ligong: Stop Detached Worker",
+        "title": "Ligong: Gracefully Stop Worker",
         "category": "Ligong"
       },
       {
         "command": "ligong.showStats",
-        "title": "Ligong: Show Per-Model Telemetry in Studio",
+        "title": "Ligong: Show Per-Model Telemetry",
         "category": "Ligong"
       }
     ],
     "configuration": {
-      "title": "Ligong (力工)",
+      "title": "Ligong",
       "properties": {
         "ligong.binaryPath": {
           "type": "string",
@@ -125,7 +125,7 @@
         "ligong.showTodaySavingsInStatusBar": {
           "type": "boolean",
           "default": true,
-          "description": "Show today's estimated offloaded context tokens on the status bar capsule when idle."
+          "description": "Show today's estimated offloaded context tokens on the status bar item when idle."
         }
       }
     }

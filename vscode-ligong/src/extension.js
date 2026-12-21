@@ -73,79 +73,70 @@ function cmdUri(command, argObj) {
   return `command:${command}?${encodeURIComponent(JSON.stringify([argObj]))}`;
 }
 
-// Calm, zero-flicker, zero-terminal hover card
+// Clean Codicon hover card — zero emojis, zero chunibyo copy, zero flicker
 function buildHoverMarkdown(snapshot) {
   const md = new vscode.MarkdownString("", true);
   md.isTrusted = true;
-  md.supportHtml = true;
+  md.supportThemeIcons = true;
 
   const modeBadge = snapshot.enabled
-    ? "**🟢 自动派工 ON**"
-    : "**☕ 摸鱼休假 OFF (大脑直做)**";
+    ? "$(pass-filled) **自动委派已开启**"
+    : "$(circle-slash) **已暂停 (主模型直连)**";
   const toggleAction = snapshot.enabled
-    ? `[⏸️ 切到摸鱼 (OFF)](${cmdUri("ligong.turnOff")})`
-    : `[⚡ 唤醒上工 (ON)](${cmdUri("ligong.turnOn")})`;
+    ? `[暂停](${cmdUri("ligong.turnOff")})`
+    : `[开启](${cmdUri("ligong.turnOn")})`;
   const prefs = snapshot.prefs || { defaultBackend: "qoder", activeModel: "Qwen4-Max", activeEffort: "max" };
   const backendTag = prefs.defaultBackend === "codex" ? "Codex" : "Qoder";
 
+  md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);
   md.appendMarkdown(
-    `### ${snapshot.rank.badge} Ligong · ${snapshot.rank.title} \`Lv.${snapshot.rank.level}\`\n\n`
-  );
-  md.appendMarkdown(
-    `${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [🎮 力工工坊](${cmdUri("ligong.openStudio")})\n\n`
-  );
-  md.appendMarkdown(
-    `⚙️ **引擎**：\`${escapeMd(prefs.activeModel)}\` (${backendTag} · \`${escapeMd(prefs.activeEffort)}\`) &nbsp;·&nbsp; [🎛️ 换模型](${cmdUri("ligong.switchModel")})\n\n`
+    `$(settings-gear) 引擎：\`${escapeMd(prefs.activeModel)}\` (${backendTag} · \`${escapeMd(prefs.activeEffort)}\`) &nbsp;·&nbsp; [切换模型](${cmdUri("ligong.switchModel")})\n\n`
   );
 
   if (snapshot.todayStats.tasks > 0 || snapshot.allTimeStats.tasks > 0) {
     md.appendMarkdown(
-      `📊 **今日**：${snapshot.todayStats.tasks} 单 / ${snapshot.todayStats.turns} 轮 (**~${formatTokenShort(snapshot.todayStats.contextTokens)}**) &nbsp;·&nbsp; ` +
-      `**累计**：~${formatTokenShort(snapshot.allTimeStats.contextTokens)} tok &nbsp;·&nbsp; [详单](${cmdUri("ligong.showStats")})\n\n`
+      `$(graph) 今日：${snapshot.todayStats.tasks} 单 (**~${formatTokenShort(snapshot.todayStats.contextTokens)}**) &nbsp;·&nbsp; ` +
+      `累计：~${formatTokenShort(snapshot.allTimeStats.contextTokens)} tok &nbsp;·&nbsp; [明细](${cmdUri("ligong.showStats")})\n\n`
     );
   }
 
   md.appendMarkdown(`---\n\n`);
 
   if (snapshot.activeJobs.length > 0) {
-    md.appendMarkdown(`#### 🔥 正在搬砖 (${snapshot.activeJobs.length} 路)\n\n`);
+    md.appendMarkdown(`**运行中 (${snapshot.activeJobs.length})**\n\n`);
     for (const job of snapshot.activeJobs.slice(0, 4)) {
-      const tag = job.readOnly ? "🔍 只读" : "🔨 编码";
-      const traceLink = `[📄 Trace](${cmdUri("ligong.openProgress", job.progressFile)})`;
-      const watchLink = `[📡 面板盯盘](${cmdUri("ligong.watchTask", job.taskId)})`;
-      const stopLink = `[🛑 收工](${cmdUri("ligong.stopJob", job.taskId)})`;
+      const tag = job.readOnly ? "只读" : "隔离";
+      const traceLink = `[Trace](${cmdUri("ligong.openProgress", job.progressFile)})`;
+      const watchLink = `[事件流](${cmdUri("ligong.watchTask", job.taskId)})`;
+      const stopLink = `[停止](${cmdUri("ligong.stopJob", job.taskId)})`;
       md.appendMarkdown(
-        `- **\`${escapeMd(job.label)}\`** (${tag} · \`${escapeMd(job.model)}\` · **${job.turns} 轮** · ${job.durationCoarse}) — ${watchLink} · ${traceLink} · ${stopLink}  \n` +
-        `  <sub>${escapeMd(job.lastActivity)}</sub>\n`
+        `- **\`${escapeMd(job.label)}\`** (${tag} · \`${escapeMd(job.model)}\` · ${job.turns} 步 · ${job.durationCoarse}) — ${watchLink} · ${traceLink} · ${stopLink}  \n` +
+        `  \`${escapeMd(job.lastActivity)}\`\n`
       );
     }
     md.appendMarkdown(`\n`);
   } else {
-    md.appendMarkdown(
-      snapshot.enabled
-        ? `_🍵 4 个小工位正在泡茶待命，点「力工工坊」直切模型或查看实时工位。_\n\n`
-        : `_🏖️ 全员休假中，点击上方「唤醒上工」恢复自动省额度模式。_\n\n`
-    );
+    md.appendMarkdown(`_当前无运行中的任务_\n\n`);
   }
 
   const pendingWorktrees = snapshot.recentJobs.filter((j) => j.hasPendingWorktree);
   if (pendingWorktrees.length > 0) {
-    md.appendMarkdown(`#### 🌿 待合并分支 (${pendingWorktrees.length})\n\n`);
+    md.appendMarkdown(`**待处理分支 (${pendingWorktrees.length})**\n\n`);
     for (const job of pendingWorktrees.slice(0, 3)) {
       md.appendMarkdown(
-        `- **\`${escapeMd(job.branch)}\`** — [🔀 合并](${cmdUri("ligong.mergeJob", job.taskId)}) · [🧹 清理](${cmdUri("ligong.cleanJob", job.taskId)})\n`
+        `- \`${escapeMd(job.branch)}\` — [合并](${cmdUri("ligong.mergeJob", job.taskId)}) · [清理](${cmdUri("ligong.cleanJob", job.taskId)})\n`
       );
     }
     md.appendMarkdown(`\n`);
   }
 
   if (snapshot.recentJobs.length > 0) {
-    md.appendMarkdown(`#### 🕒 最近交工\n\n`);
+    md.appendMarkdown(`**最近记录**\n\n`);
     for (const job of snapshot.recentJobs.slice(0, 3)) {
-      const icon = job.status === "completed" ? "✅" : job.status === "timeout" ? "⏱️" : "❌";
-      const hint = job.offloadHint ? ` · \`${escapeMd(job.offloadHint)}\`` : "";
+      const icon = job.status === "completed" ? "$(check)" : job.status === "timeout" ? "$(clock)" : "$(error)";
+      const hint = job.offloadHint ? ` · ${escapeMd(job.offloadHint)}` : "";
       md.appendMarkdown(
-        `- ${icon} **\`${escapeMd(job.label)}\`** (\`${escapeMd(job.model)}\`) — ${job.turns}轮 / ${formatDurationShort(job.durationSeconds)}${hint} · [流](${cmdUri("ligong.watchTask", job.taskId)}) · [Trace](${cmdUri("ligong.openProgress", job.progressFile)})\n`
+        `- ${icon} \`${escapeMd(job.label)}\` (\`${escapeMd(job.model)}\`) — ${job.turns}步 / ${formatDurationShort(job.durationSeconds)}${hint} · [Trace](${cmdUri("ligong.openProgress", job.progressFile)})\n`
       );
     }
   }
@@ -159,7 +150,7 @@ function makeNonce() {
 
 function activate(context) {
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
-  statusBar.name = "Ligong Worker Studio";
+  statusBar.name = "Ligong";
   statusBar.command = "ligong.openStudio";
   context.subscriptions.push(statusBar);
 
@@ -229,8 +220,8 @@ function activate(context) {
       const { parsed } = await runLigongCli(args);
       render();
       const message = kind === "merge"
-        ? `✅ 已合并 ${taskId}${parsed && parsed.merged_commit ? ` (${String(parsed.merged_commit).slice(0, 7)})` : ""}`
-        : `🧹 已清理 ${taskId} 隔离目录`;
+        ? `已合并 ${taskId}${parsed && parsed.merged_commit ? ` (${String(parsed.merged_commit).slice(0, 7)})` : ""}`
+        : `已清理 ${taskId} 隔离目录`;
       postToWebviews({ type: "opDone", ok: true, opKey, message });
     } catch (err) {
       render();
@@ -257,8 +248,8 @@ function activate(context) {
         const prefs = writeWorkerPreferences(stateFile, msg.patch || {});
         render();
         vscode.window.setStatusBarMessage(
-          `⚙️ 力工默认引擎已切至: ${prefs.activeModel} (${prefs.defaultBackend} · ${prefs.activeEffort})`,
-          3500
+          `Ligong 默认引擎已更新: ${prefs.activeModel} (${prefs.defaultBackend} · ${prefs.activeEffort})`,
+          3000
         );
         break;
       }
@@ -288,8 +279,8 @@ function activate(context) {
           ok: res.ok,
           opKey,
           message: res.ok
-            ? (res.alreadyDone ? `✅ ${msg.taskId} 刚刚已完成` : `🛑 已通知 ${msg.taskId} 优雅收工（已写代码完整保留）`)
-            : `收工请求失败: ${res.error}`,
+            ? (res.alreadyDone ? `${msg.taskId} 已完成` : `已发送协作停机信号: ${msg.taskId}（已修改代码完整保留）`)
+            : `停止失败: ${res.error}`,
         });
         break;
       }
@@ -385,14 +376,12 @@ function activate(context) {
       await runLigongCli([enable ? "on" : "off"]);
       render();
       vscode.window.setStatusBarMessage(
-        enable
-          ? "⚡ 力工已上工：全局自动省额度模式开启 (ON)"
-          : "☕ 力工去摸鱼了：已切换至大脑全速直做模式 (OFF)",
-        4000
+        enable ? "Ligong 自动委派已开启" : "Ligong 自动委派已暂停（主模型直连）",
+        3500
       );
     } catch (err) {
       render();
-      vscode.window.showErrorMessage(`Ligong 切换模式失败: ${err.message}`);
+      vscode.window.showErrorMessage(`Ligong 模式切换失败: ${err.message}`);
     }
   }
 
@@ -414,7 +403,7 @@ function activate(context) {
       } else {
         standalonePanel = vscode.window.createWebviewPanel(
           "ligongStudioPanel",
-          "⚡ Ligong 力工工坊",
+          "Ligong 控制台",
           vscode.ViewColumn.Beside,
           { enableScripts: true, retainContextWhenHidden: true }
         );
@@ -459,8 +448,8 @@ function activate(context) {
       for (const m of snap.catalogs.qoderModels) {
         const isCurrent = snap.prefs.defaultBackend === "qoder" && snap.prefs.qoderModel === m.id;
         items.push({
-          label: `${isCurrent ? "$(check) " : "$(zap) "}${m.id}`,
-          description: m.label.includes("·") ? m.label.split("·").slice(1).join("·").trim() : "Qoder Worker",
+          label: `${isCurrent ? "$(check) " : ""}${m.id}`,
+          description: m.label.includes("·") ? m.label.split("·").slice(1).join("·").trim() : "Qoder",
           backend: "qoder",
           model: m.id,
         });
@@ -468,14 +457,14 @@ function activate(context) {
       for (const m of snap.catalogs.codexModels) {
         const isCurrent = snap.prefs.defaultBackend === "codex" && snap.prefs.codexModel === m.id;
         items.push({
-          label: `${isCurrent ? "$(check) " : "$(hubot) "}${m.id || "Codex 默认配置"}`,
-          description: "Codex Worker",
+          label: `${isCurrent ? "$(check) " : ""}${m.id || "Codex Default"}`,
+          description: "Codex",
           backend: "codex",
           model: m.id,
         });
       }
       const pickedModel = await vscode.window.showQuickPick(items, {
-        title: "⚙️ 切换 Ligong 默认力工模型 (秒级生效，无需终端)",
+        title: "切换 Ligong 默认模型",
         placeHolder: `当前：${snap.prefs.activeModel} (${snap.prefs.defaultBackend} · ${snap.prefs.activeEffort})`,
       });
       if (!pickedModel) return;
@@ -483,11 +472,11 @@ function activate(context) {
       const curEff = pickedModel.backend === "codex" ? snap.prefs.codexEffort : snap.prefs.qoderEffort;
       const effItems = EFFORT_OPTIONS.map((e) => ({
         label: `${e.id === curEff ? "$(check) " : ""}${e.id}`,
-        description: e.id === "max" ? "满血深度思考 (默认推荐)" : "推理强度",
+        description: "推理强度",
         effort: e.id,
       }));
       const pickedEffort = await vscode.window.showQuickPick(effItems, {
-        title: `🧠 选择 ${pickedModel.model || "Codex"} 的默认推理强度`,
+        title: `选择 ${pickedModel.model || "Codex"} 的默认推理强度`,
       });
       const patch = {
         backend: pickedModel.backend,
@@ -497,8 +486,8 @@ function activate(context) {
       const nextPrefs = writeWorkerPreferences(stateFile, patch);
       render();
       vscode.window.setStatusBarMessage(
-        `✅ 力工默认模型已切至 ${nextPrefs.activeModel} (${nextPrefs.activeEffort})`,
-        4000
+        `Ligong 默认模型已更新: ${nextPrefs.activeModel} (${nextPrefs.activeEffort})`,
+        3500
       );
     }),
     vscode.commands.registerCommand("ligong.openProgress", async (filePath) => {
@@ -509,40 +498,37 @@ function activate(context) {
         target = latest && latest.progressFile;
       }
       if (!target || !fs.existsSync(target)) {
-        vscode.window.showInformationMessage("暂无可打开的 Ligong 任务 Trace 文件。");
+        vscode.window.showInformationMessage("暂无可打开的任务 Trace 文件。");
         return;
       }
       const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
       await vscode.window.showTextDocument(doc, { preview: true });
     }),
-    // Zero-terminal live stream inspector inside Studio!
     vscode.commands.registerCommand("ligong.watchTask", async (taskId) => {
       const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
       const fallback = (snap.activeJobs[0] || snap.recentJobs[0] || {}).taskId || null;
       await revealStudio({ focusTaskId: taskId || fallback });
     }),
     vscode.commands.registerCommand("ligong.watchTerminal", async (taskId) => {
-      // Redirect legacy command to the in-app Studio Live Stream Drawer (zero terminal!)
       await vscode.commands.executeCommand("ligong.watchTask", taskId);
     }),
-    // Zero-terminal inline stats telemetry view inside Studio!
     vscode.commands.registerCommand("ligong.showStats", async () => {
       await revealStudio({ expandStats: true });
     }),
     vscode.commands.registerCommand("ligong.mergeJob", async (taskId) => {
       if (!taskId) return;
       const choice = await vscode.window.showInformationMessage(
-        `合并任务 ${taskId} 的隔离分支回主仓库并清理 worktree？`,
+        `合并任务 ${taskId} 分支回主仓库并清理 worktree？`,
         { modal: false },
-        "合并 (Merge)"
+        "合并"
       );
-      if (choice !== "合并 (Merge)") return;
+      if (choice !== "合并") return;
       await executeWorktreeOpDirect("merge", taskId);
     }),
     vscode.commands.registerCommand("ligong.cleanJob", async (taskId) => {
       if (!taskId) return;
       const choice = await vscode.window.showWarningMessage(
-        `强制清理任务 ${taskId} 的隔离 worktree 与临时分支（未合并改动将丢弃）？`,
+        `清理任务 ${taskId} 的临时 worktree 与分支？`,
         "确认清理"
       );
       if (choice !== "确认清理") return;
@@ -551,15 +537,15 @@ function activate(context) {
     vscode.commands.registerCommand("ligong.stopJob", async (taskId) => {
       if (!taskId) return;
       const choice = await vscode.window.showInformationMessage(
-        `通知力工 ${taskId} 优雅收工（保留全部已写好的代码与 git_diff 并交回主脑）？`,
+        `停止任务 ${taskId}（保留全部已修改代码与 git_diff）？`,
         { modal: false },
-        "确认收工"
+        "确认停止"
       );
-      if (choice !== "确认收工") return;
+      if (choice !== "确认停止") return;
       const res = requestGracefulStop(runsDir, taskId);
       render();
       if (res.ok) {
-        vscode.window.setStatusBarMessage(`🛑 已通知 ${taskId} 优雅收工（代码完整保留）`, 4000);
+        vscode.window.setStatusBarMessage(`已发送协作停机信号: ${taskId}`, 3500);
       } else {
         vscode.window.showErrorMessage(`停止 ${taskId} 失败: ${res.error}`);
       }
@@ -568,34 +554,34 @@ function activate(context) {
       const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
       const items = [
         {
-          label: "$(broadcast) 打开「力工工坊」可视化面板",
-          description: `${snap.rank.badge} ${snap.rank.title} Lv.${snap.rank.level}`,
+          label: "$(layout-sidebar-left) 打开 Ligong 控制台",
+          description: snap.enabled ? "自动委派开启" : "已暂停",
           run: () => vscode.commands.executeCommand("ligong.openStudio"),
         },
         {
-          label: "$(settings-gear) 切换力工默认模型与推理强度",
-          description: `当前：${snap.prefs.activeModel} (${snap.prefs.defaultBackend} · ${snap.prefs.activeEffort})`,
+          label: "$(settings-gear) 切换默认模型与推理强度",
+          description: `${snap.prefs.activeModel} (${snap.prefs.defaultBackend} · ${snap.prefs.activeEffort})`,
           run: () => vscode.commands.executeCommand("ligong.switchModel"),
         },
         snap.enabled
           ? {
-              label: "$(coffee) 切到摸鱼模式 (ligong off)",
-              description: "当前：🟢 自动派工 ON",
+              label: "$(circle-slash) 暂停自动委派 (ligong off)",
+              description: "切回主模型直连模式",
               run: () => setMode(false),
             }
           : {
-              label: "$(zap) 唤醒力工上工 (ligong on)",
-              description: "当前：⏸️ 摸鱼暂停 OFF",
+              label: "$(zap) 开启自动委派 (ligong on)",
+              description: "恢复省配额自动委派模式",
               run: () => setMode(true),
             },
         {
-          label: "$(graph) 查看各模型账单与分担详单 (内嵌面板)",
+          label: "$(graph) 查看各模型用量明细",
           description: `累计分担 ~${formatTokenShort(snap.allTimeStats.contextTokens)} tok`,
           run: () => vscode.commands.executeCommand("ligong.showStats"),
         },
       ];
       const picked = await vscode.window.showQuickPick(items, {
-        title: "⚡ Ligong 快捷菜单",
+        title: "Ligong",
       });
       if (picked && typeof picked.run === "function") await picked.run();
     })

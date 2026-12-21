@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Zero-dependency VSIX builder & icon generator for `vscode-ligong`."""
+"""Zero-dependency VSIX builder & anti-aliased icon generator for `vscode-ligong`."""
 
 from __future__ import annotations
 
 import json
+import math
 import struct
 import sys
 import zipfile
@@ -18,67 +19,99 @@ def _png_chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
 
+def _point_in_poly(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / ((yj - yi) or 1e-9) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _dist_seg(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    dx, dy = x2 - x1, y2 - y1
+    if dx == 0 and dy == 0:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _in_rrect(px: float, py: float, x: float, y: float, w: float, h: float, r: float) -> bool:
+    if px < x or px > x + w or py < y or py > y + h:
+        return False
+    cx = max(x + r, min(x + w - r, px))
+    cy = max(y + r, min(y + h - r, py))
+    return (px - cx) ** 2 + (py - cy) ** 2 <= r * r
+
+
 def generate_icon_png(dest: Path, size: int = 128) -> None:
-    """Render a crisp 128x128 RGBA PNG matching Ligong's Brain -> 3-Workers logo."""
+    """Render a 2x2 supersampled anti-aliased 128x128 geometric Hexagon-Bolt icon."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    rows = bytearray()
     scale = 96.0 / float(size)
+    hex_pts = [
+        (48.0, 16.0),
+        (75.7, 32.0),
+        (75.7, 64.0),
+        (48.0, 80.0),
+        (20.3, 64.0),
+        (20.3, 32.0),
+    ]
+    bolt_pts = [
+        (52.2, 28.5),
+        (35.5, 50.5),
+        (48.6, 50.5),
+        (43.8, 67.5),
+        (60.5, 45.5),
+        (47.4, 45.5),
+    ]
 
-    def dist_seg(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
-        dx, dy = x2 - x1, y2 - y1
-        if dx == 0 and dy == 0:
-            return ((px - x1) ** 2 + (py - y1) ** 2) ** 0.5
-        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
-        cx, cy = x1 + t * dx, y1 + t * dy
-        return ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+    def sample(x: float, y: float) -> tuple[int, int, int, int]:
+        if not _in_rrect(x, y, 4.0, 4.0, 88.0, 88.0, 22.0):
+            return (0, 0, 0, 0)
+        # Subtle dark slate border
+        if not _in_rrect(x, y, 5.8, 5.8, 84.4, 84.4, 20.2):
+            return (30, 41, 59, 255)
 
-    def in_rrect(px: float, py: float, x: float, y: float, w: float, h: float, r: float) -> bool:
-        if px < x or px > x + w or py < y or py > y + h:
-            return False
-        cx = max(x + r, min(x + w - r, px))
-        cy = max(y + r, min(y + h - r, py))
-        return (px - cx) ** 2 + (py - cy) ** 2 <= r * r
+        t_bg = min(1.0, max(0.0, (x + y - 16.0) / 160.0))
+        r = int(11 * (1 - t_bg) + 9 * t_bg)
+        g = int(17 * (1 - t_bg) + 13 * t_bg)
+        b = int(32 * (1 - t_bg) + 22 * t_bg)
 
+        t_acc = min(1.0, max(0.0, ((x - 26.0) * 0.6 + (y - 18.0)) / 80.0))
+        ar = int(52 * (1 - t_acc) + 56 * t_acc)
+        ag = int(211 * (1 - t_acc) + 189 * t_acc)
+        ab = int(153 * (1 - t_acc) + 248 * t_acc)
+
+        if _point_in_poly(x, y, bolt_pts):
+            return (ar, ag, ab, 255)
+
+        d_hex = min(
+            _dist_seg(x, y, hex_pts[i][0], hex_pts[i][1], hex_pts[(i + 1) % 6][0], hex_pts[(i + 1) % 6][1])
+            for i in range(6)
+        )
+        if d_hex <= 1.85:
+            return (int(ar * 0.88 + r * 0.12), int(ag * 0.88 + g * 0.12), int(ab * 0.88 + b * 0.12), 255)
+
+        return (r, g, b, 255)
+
+    rows = bytearray()
+    offsets = (0.25, 0.75)
     for iy in range(size):
-        rows.append(0)  # filter type 0
-        y = (iy + 0.5) * scale
+        rows.append(0)
         for ix in range(size):
-            x = (ix + 0.5) * scale
-            if not in_rrect(x, y, 4, 4, 88, 88, 22):
-                rows.extend((0, 0, 0, 0))
-                continue
-
-            # Dark emerald-to-navy gradient background
-            t = min(1.0, max(0.0, ((x - 8) + (y - 8)) / 160.0))
-            r = int(6 * (1 - t) + 11 * t)
-            g = int(40 * (1 - t) + 19 * t)
-            b = int(36 * (1 - t) + 36 * t)
-
-            # Subtle border
-            if not in_rrect(x, y, 5.8, 5.8, 84.4, 84.4, 20.2):
-                r, g, b = 16, 130, 96
-
-            # Fan-out connectors from Brain (48, 33) to 3 workers
-            d_mid = dist_seg(x, y, 48, 33, 48, 58)
-            d_left = min(dist_seg(x, y, 48, 33, 34, 46), dist_seg(x, y, 34, 46, 26, 58))
-            d_right = min(dist_seg(x, y, 48, 33, 62, 46), dist_seg(x, y, 62, 46, 70, 58))
-            if min(d_mid, d_left, d_right) <= 2.1:
-                r, g, b = 52, 211, 153
-
-            # Brain node at (48, 25)
-            db = ((x - 48) ** 2 + (y - 25) ** 2) ** 0.5
-            if db <= 4.0:
-                r, g, b = 236, 253, 245
-            elif db <= 9.2:
-                r, g, b = 16, 185, 129
-
-            # 3 parallel isolated worker nodes
-            if in_rrect(x, y, 18, 58, 16, 16, 4.5) or in_rrect(x, y, 62, 58, 16, 16, 4.5):
-                r, g, b = 14, 165, 233
-            elif in_rrect(x, y, 40, 58, 16, 16, 4.5):
-                r, g, b = 16, 185, 129
-
-            rows.extend((r, g, b, 255))
+            sr = sg = sb = sa = 0
+            for oy in offsets:
+                for ox in offsets:
+                    cr, cg, cb, ca = sample((ix + ox) * scale, (iy + oy) * scale)
+                    sr += cr
+                    sg += cg
+                    sb += cb
+                    sa += ca
+            rows.extend((sr >> 2, sg >> 2, sb >> 2, sa >> 2))
 
     ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     png_bytes = (
@@ -99,8 +132,7 @@ def build_vsix(out_path: Path | None = None) -> Path:
     description = pkg["description"]
 
     icon_path = EXT_DIR / "media" / "icon.png"
-    if not icon_path.is_file():
-        generate_icon_png(icon_path)
+    generate_icon_png(icon_path)
 
     target = out_path or (EXT_DIR / f"{name}-{version}.vsix")
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -9,24 +9,24 @@ const TOKENS_PER_WORKER_TOOL_CALL = 650;
 const TASK_ID_RE = /^[A-Za-z0-9._-]+$/;
 
 const QODER_MODEL_PRESETS = [
-  { id: "Qwen4-Max", tag: "旗舰均衡 · 默认推荐" },
-  { id: "Ultimate", tag: "极致推理 · 复杂攻坚" },
-  { id: "Auto", tag: "智能路由 · 自动选模" },
-  { id: "Fast", tag: "极速响应 · 轻量秒回" },
-  { id: "Efficient", tag: "高性价比 · 批量搬砖" },
-  { id: "DeepSeek-V4-Pro", tag: "深度代码 · 逻辑推演" },
-  { id: "Kimi-K3.1-Pro", tag: "超长上下文 · 跨仓审计" },
-  { id: "GLM-5.4", tag: "智谱旗舰 · 稳健编码" },
-  { id: "Sonus", tag: "Sonus · 深度分析" },
-  { id: "Cantus", tag: "Cantus · 快速执行" },
-  { id: "Qwen3.8-Max", tag: "通义 3.8 Max" },
-  { id: "Qwen3.8-Flash", tag: "通义 3.8 极速" },
-  { id: "DeepSeek-Flash", tag: "DeepSeek 极速" },
+  { id: "Qwen4-Max", tag: "默认均衡" },
+  { id: "Ultimate", tag: "深度推理" },
+  { id: "Auto", tag: "自动路由" },
+  { id: "Fast", tag: "极速响应" },
+  { id: "Efficient", tag: "轻量高效" },
+  { id: "DeepSeek-V4-Pro", tag: "代码推理" },
+  { id: "Kimi-K3.1-Pro", tag: "长上下文" },
+  { id: "GLM-5.4", tag: "均衡编码" },
+  { id: "Sonus", tag: "深度分析" },
+  { id: "Cantus", tag: "快速执行" },
+  { id: "Qwen3.8-Max", tag: "Qwen 3.8 Max" },
+  { id: "Qwen3.8-Flash", tag: "Qwen 3.8 Flash" },
+  { id: "DeepSeek-Flash", tag: "DeepSeek Flash" },
   { id: "GLM-5.3", tag: "GLM 5.3" },
-  { id: "GLM-5.3-Flash", tag: "GLM 5.3 极速" },
+  { id: "GLM-5.3-Flash", tag: "GLM 5.3 Flash" },
   { id: "MiniMax-M4", tag: "MiniMax M4" },
-  { id: "MiniMax-M3.1-Flash", tag: "MiniMax 极速" },
-  { id: "Step-5", tag: "阶跃 Step-5" },
+  { id: "MiniMax-M3.1-Flash", tag: "MiniMax Flash" },
+  { id: "Step-5", tag: "Step 5" },
   { id: "MiMo-V2.6-Pro", tag: "MiMo V2.6 Pro" },
 ];
 
@@ -37,41 +37,6 @@ const EFFORT_OPTIONS = [
   { id: "medium", label: "med" },
   { id: "low", label: "low" },
 ];
-
-// Progression tiers based on cumulative offloaded context tokens
-const RANK_TIERS = [
-  { level: 1, min: 0, badge: "🌱", title: "实习小工", motto: "刚领安全帽，随时准备接单" },
-  { level: 2, min: 100_000, badge: "🧱", title: "熟练砖侠", motto: "手脚麻利，脏活累活一把抓" },
-  { level: 3, min: 500_000, badge: "🔨", title: "金牌包工头", motto: "多路并发带队，主脑安心喝茶" },
-  { level: 4, min: 2_000_000, badge: "🛡️", title: "算力守门员", motto: "百万级噪音拦在门外，寸土不让" },
-  { level: 5, min: 6_000_000, badge: "👑", title: "赛博鲁班", motto: "鬼斧神工，替主脑省下整座矿山" },
-  { level: 6, min: 20_000_000, badge: "🪐", title: "不朽力神", motto: "算力永动机，传说级打工人" },
-];
-
-function computeRank(totalTokens) {
-  const val = Math.max(0, Number(totalTokens) || 0);
-  let idx = 0;
-  for (let i = 0; i < RANK_TIERS.length; i++) {
-    if (val >= RANK_TIERS[i].min) idx = i;
-  }
-  const cur = RANK_TIERS[idx];
-  const next = RANK_TIERS[idx + 1] || null;
-  let progressPct = 100;
-  if (next) {
-    const span = Math.max(1, next.min - cur.min);
-    progressPct = Math.min(100, Math.max(2, Math.round(((val - cur.min) / span) * 100)));
-  }
-  return {
-    level: cur.level,
-    badge: cur.badge,
-    title: cur.title,
-    motto: cur.motto,
-    currentTokens: val,
-    nextTitle: next ? next.title : null,
-    nextMinTokens: next ? next.min : null,
-    progressPct,
-  };
-}
 
 function resolvePaths(env = process.env, homeDir = os.homedir()) {
   const xdgConfig = (env.XDG_CONFIG_HOME || "").trim();
@@ -152,13 +117,13 @@ function formatDurationCoarse(sec) {
 }
 
 function cleanActivity(raw) {
-  if (!raw || typeof raw !== "string") return "starting…";
+  if (!raw || typeof raw !== "string") return "Initializing…";
   let s = raw.replace(/\s+/g, " ").trim();
   s = s.replace(/^turn\s+\d+:\s*/i, "");
-  if (s.startsWith("tool:")) s = `🔧 ${s.slice(5).trim()}`;
-  else if (s.startsWith("thinking:")) s = `💭 ${s.slice(9).trim()}`;
-  else if (s.startsWith("text:")) s = `💬 ${s.slice(5).trim()}`;
-  return s.length > 72 ? `${s.slice(0, 71)}…` : s;
+  if (s.startsWith("tool:")) s = s.slice(5).trim();
+  else if (s.startsWith("thinking:")) s = `Thinking · ${s.slice(9).trim()}`;
+  else if (s.startsWith("text:")) s = s.slice(5).trim();
+  return s.length > 76 ? `${s.slice(0, 75)}…` : s;
 }
 
 function readWorkerPreferences(stateFile) {
@@ -171,7 +136,7 @@ function readWorkerPreferences(stateFile) {
   const qoderEffort = String(data.default_reasoning_effort || "").trim() || "max";
   const codexModel = String(data.codex_model || "").trim();
   const codexEffort = String(data.codex_reasoning_effort || "").trim() || "high";
-  const activeModel = defaultBackend === "codex" ? (codexModel || "Codex 默认") : qoderModel;
+  const activeModel = defaultBackend === "codex" ? (codexModel || "Codex Default") : qoderModel;
   const activeEffort = defaultBackend === "codex" ? codexEffort : qoderEffort;
 
   return {
@@ -192,7 +157,6 @@ function readGlobalMode(stateFile) {
   return { enabled: prefs.enabled, mode: prefs.mode };
 }
 
-// Instant (<1ms) zero-subprocess persistence for Worker backend / model / effort!
 function writeWorkerPreferences(stateFile, patch = {}) {
   const existing = readJsonSafe(stateFile);
   const merged = existing && typeof existing === "object" && !Array.isArray(existing)
@@ -249,7 +213,7 @@ function readCodexLocalModels(codexHome) {
     const s = String(slug || "").trim();
     if (!s || seen.has(s)) return;
     seen.add(s);
-    found.push({ id: s, label: tag ? `${s} · ${tag}` : s });
+    found.push({ id: s, label: tag ? `${s}  ·  ${tag}` : s });
   };
 
   try {
@@ -257,7 +221,7 @@ function readCodexLocalModels(codexHome) {
     if (fs.existsSync(cfgPath)) {
       const raw = fs.readFileSync(cfgPath, "utf8");
       const m = raw.match(/^\s*model\s*=\s*"([^"]+)"/m);
-      if (m && m[1]) pushSlug(m[1], "当前配置");
+      if (m && m[1]) pushSlug(m[1], "config.toml");
     }
   } catch {
     // ignore
@@ -286,10 +250,9 @@ function readAvailableModels({ modelsCacheFile, codexHome, prefs }) {
     if (!clean || seenQoder.has(clean)) return;
     seenQoder.add(clean);
     const t = tag || presetTagMap.get(clean) || "";
-    qoderList.push({ id: clean, label: t ? `${clean} · ${t}` : clean });
+    qoderList.push({ id: clean, label: t ? `${clean}  ·  ${t}` : clean });
   };
 
-  // Put user's saved model & presets cleanly ordered
   for (const preset of QODER_MODEL_PRESETS) {
     addQoder(preset.id, preset.tag);
   }
@@ -309,7 +272,7 @@ function readAvailableModels({ modelsCacheFile, codexHome, prefs }) {
     }
   }
   if (prefs && prefs.codexModel && !seenCodex.has(prefs.codexModel)) {
-    codexList.push({ id: prefs.codexModel, label: `${prefs.codexModel} · 当前选择` });
+    codexList.push({ id: prefs.codexModel, label: `${prefs.codexModel}  ·  当前选择` });
   }
 
   return { qoderModels: qoderList, codexModels: codexList };
@@ -318,13 +281,11 @@ function readAvailableModels({ modelsCacheFile, codexHome, prefs }) {
 function saveModelsCache(modelsCacheFile, models) {
   if (!Array.isArray(models) || models.length === 0) return;
   atomicWriteJson(modelsCacheFile, {
-    updated_at: Math.round(Date.now() / 1000),
+    updated_at: Math.round(Date.now()) / 1000,
     models: models.map((m) => String(m || "").trim()).filter(Boolean),
   });
 }
 
-// Instant (<1ms) zero-subprocess cooperative stop: writes `<runsDir>/<taskId>/stop.request`
-// which `engine.py` polls every 0.5s, triggering SIGINT -> preserving all written files & git_diff!
 function requestGracefulStop(runsDir, taskId) {
   if (!taskId || !TASK_ID_RE.test(taskId)) {
     return { ok: false, error: "无效的任务 ID" };
@@ -451,7 +412,7 @@ function readStatsLedger(statsFile, nowDate) {
   for (let i = 6; i >= 0; i--) {
     const dt = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - i);
     const key = localDateKey(dt);
-    const label = i === 0 ? "今" : `${dt.getMonth() + 1}/${dt.getDate()}`;
+    const label = i === 0 ? "今日" : `${dt.getMonth() + 1}/${dt.getDate()}`;
     const item = { key, label, tasks: 0, turns: 0, contextTokens: 0 };
     dailyBuckets.push(item);
     bucketMap.set(key, item);
@@ -506,18 +467,15 @@ function readStatsLedger(statsFile, nowDate) {
     }
   }
 
-  const allTime = finalizeBucket(allTimeRaw);
   return {
     today: finalizeBucket(todayRaw),
     days7: finalizeBucket(days7Raw),
     days30: finalizeBucket(days30Raw),
-    allTime,
+    allTime: finalizeBucket(allTimeRaw),
     daily7: dailyBuckets,
-    rank: computeRank(allTime.contextTokens),
   };
 }
 
-// Fast tail reader for `<runsDir>/<taskId>/events.jsonl` — powers the zero-terminal Live Stream Drawer!
 function readJobLiveEvents(runsDir, taskId, maxEvents = 80) {
   if (!taskId || !TASK_ID_RE.test(taskId)) {
     return { taskId: taskId || "", events: [], totalParsed: 0 };
@@ -551,7 +509,6 @@ function readJobLiveEvents(runsDir, taskId, maxEvents = 80) {
 
   const parsed = [];
   const rawLines = chunk.split("\n");
-  // Ignore trailing incomplete line if file doesn't end with newline
   const completeLines = chunk.endsWith("\n") ? rawLines : rawLines.slice(0, -1);
 
   for (const line of completeLines) {
@@ -649,7 +606,6 @@ function readSnapshot(opts = {}) {
 
   const ledger = readStatsLedger(statsFile, opts.nowDate || new Date());
 
-  // Automatically attach live stream events for the focused task (or primary active task)
   const streamTargetId = opts.streamTaskId
     || (activeJobs[0] && activeJobs[0].taskId)
     || null;
@@ -671,7 +627,6 @@ function readSnapshot(opts = {}) {
     days30Stats: ledger.days30,
     allTimeStats: ledger.allTime,
     daily7: ledger.daily7,
-    rank: ledger.rank,
     paths: { stateFile, runsDir, statsFile, modelsCacheFile },
   };
 }
@@ -720,8 +675,6 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
   };
 }
 
-// Compute a structural digest for tooltip updates: ignores per-second `durationSeconds` ticks
-// so an open hover card NEVER blinks unless state/model/turns/activity actually changed!
 function computeTooltipSignature(snapshot) {
   return JSON.stringify({
     enabled: snapshot.enabled,
@@ -730,44 +683,41 @@ function computeTooltipSignature(snapshot) {
       : null,
     todayTasks: snapshot.todayStats.tasks,
     todayCtx: snapshot.todayStats.contextTokens,
-    rankLv: snapshot.rank.level,
     active: snapshot.activeJobs.map((j) => [j.taskId, j.turns, j.lastActivity, j.durationCoarse]),
     recent: snapshot.recentJobs.slice(0, 4).map((j) => [j.taskId, j.status, j.hasPendingWorktree]),
   });
 }
 
-// Flicker-free status bar capsule:
-// - Fixed-width icon (`⚡` / `$(loading~spin) 🔨` / `☕`) — no emoji swapping!
-// - Minute-granularity or turn-only text — no per-second width jitter!
+// Clean native Codicon status bar item (matches Antigravity / Codex / GitLens, zero emojis)
 function formatStatusBarPresentation(snapshot, showToday = true) {
   const activeCount = snapshot.activeJobs.length;
   if (activeCount > 0) {
     const totalTurns = snapshot.activeJobs.reduce((acc, j) => acc + (j.turns || 0), 0);
-    const workerLabel = activeCount === 1
-      ? `搬砖中 · ${totalTurns}轮`
-      : `${activeCount}路搬砖 · ${totalTurns}轮`;
+    const detail = activeCount === 1
+      ? `${totalTurns} 步`
+      : `${activeCount} 路 · ${totalTurns} 步`;
     return {
-      text: `$(loading~spin) 🔨 力工 ${workerLabel}`,
+      text: `$(sync~spin) Ligong · ${detail}`,
       tone: "working",
     };
   }
 
   if (!snapshot.enabled) {
     return {
-      text: "☕ 力工 · 摸鱼中 (OFF)",
+      text: "$(circle-slash) Ligong · OFF",
       tone: "off",
     };
   }
 
   if (showToday && snapshot.todayStats.tasks > 0 && snapshot.todayStats.contextTokens >= 1000) {
     return {
-      text: `⚡ 力工 · 待命 (${formatTokenShort(snapshot.todayStats.contextTokens)})`,
+      text: `$(zap) Ligong · ${formatTokenShort(snapshot.todayStats.contextTokens)}`,
       tone: "on",
     };
   }
 
   return {
-    text: "⚡ 力工 · 待命",
+    text: "$(zap) Ligong",
     tone: "on",
   };
 }
@@ -775,9 +725,7 @@ function formatStatusBarPresentation(snapshot, showToday = true) {
 module.exports = {
   EFFORT_OPTIONS,
   QODER_MODEL_PRESETS,
-  RANK_TIERS,
   cleanActivity,
-  computeRank,
   computeTooltipSignature,
   formatDurationCoarse,
   formatDurationShort,
