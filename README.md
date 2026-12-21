@@ -407,6 +407,7 @@ ligong-qoder-mcp/
 │   └── logo.svg             # 矢量项目 Logo
 ├── vscode-ligong/           # 零依赖 VS Code / Cursor 状态栏胶囊插件（实时搬砖动画、悬停控制台、一键 ON/OFF）
 ├── benchmarks/
+│   ├── model_arena.py       # 四维工业级模型竞技场（多文件并发修复 / 对抗审查防误报 / 10^12 稀疏区间 Fuzz / 1字节分片协议解析）
 │   ├── real_eval.py         # 真实 3 场景端到端 Worker 评测脚本（耗时 / 并发重叠 / 结构化质量验收）
 │   └── live_brain_tokens.py # 主模型真实计费 Token 配对对照基准与复核脚本
 ├── src/ligong/
@@ -438,10 +439,17 @@ ligong-qoder-mcp/
 
 ---
 
-## 🧪 本地测试
+## 🧪 本地测试与模型竞技场
 
 ```bash
+# 运行离线单测与集成测试套件
 uv run python -m unittest discover -s tests -v
+
+# 校验四维模型评测判分器（零网络开销）
+uv run python benchmarks/model_arena.py --self-check
+
+# 对指定或全部 Worker 模型运行四维能力 + 速度实测横评（断点续跑，自动生成 LEADERBOARD.md）
+uv run python benchmarks/model_arena.py --models Auto Fast DeepSeek-Flash Qwen4-Max --concurrency 4
 ```
 
 > [!NOTE]

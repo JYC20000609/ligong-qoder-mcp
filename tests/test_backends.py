@@ -593,6 +593,11 @@ sys.exit(2)
         self.assertEqual(payload["backends"]["codex"]["default_reasoning_effort"], "medium")
         self.assertEqual(payload["backends"]["qoder"]["default_model"], "Qwen4-Max")
 
+    def test_model_arena_self_check(self) -> None:
+        from benchmarks import model_arena
+
+        model_arena.run_self_check()
+
     def test_real_eval_graders_reject_adversarial_counterexamples(self) -> None:
         from benchmarks import real_eval
 
