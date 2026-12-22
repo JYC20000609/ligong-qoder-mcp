@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches package versions
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, tomllib
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = tag.lstrip("v")
+
+          py_ver = tomllib.loads(pathlib.Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
+          init_text = pathlib.Path("src/ligong/__init__.py").read_text("utf-8")
+          m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+          init_ver = m.group(1) if m else ""
+          vsx_ver = json.loads(pathlib.Path("vscode-ligong/package.json").read_text("utf-8"))["version"]
+
+          assert py_ver == expected, f"pyproject.toml version {py_ver!r} != tag {expected!r}"
+          assert init_ver == expected, f"src/ligong/__init__.py version {init_ver!r} != tag {expected!r}"
+          assert vsx_ver == expected, f"vscode-ligong/package.json version {vsx_ver!r} != tag {expected!r}"
+          print(f"All package versions verified against tag {tag}: {expected}")
+          PY
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install bubblewrap for read-only sandbox tests
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+
+      - name: Sync dependencies & run Python tests
+        run: |
+          uv sync --frozen --python 3.13
+          uv run --python 3.13 python -W error::SyntaxWarning -m unittest discover -s tests -q
+
+      - name: Run VS Code extension unit tests
+        working-directory: vscode-ligong
+        run: npm test
+
+      - name: Build Python wheel, sdist, and VS Code VSIX
+        run: |
+          rm -rf dist
+          uv build
+          VERSION="${GITHUB_REF_NAME#v}"
+          uv run --python 3.13 python vscode-ligong/scripts/package_vsix.py "dist/ligong-statusbar-${VERSION}.vsix"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release with assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          gh release create "${TAG}" \
+            dist/*.whl \
+            dist/*.tar.gz \
+            "dist/ligong-statusbar-${VERSION}.vsix" \
+            dist/SHA256SUMS.txt \
+            --title "Ligong ${TAG}" \
+            --generate-notes

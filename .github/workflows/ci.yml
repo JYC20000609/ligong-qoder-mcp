@@ -33,7 +33,55 @@ jobs:
         run: uv run --python ${{ matrix.python-version }} python -W error::SyntaxWarning -m unittest discover -s tests -v
 
       - name: Lint with ruff
-        run: uv run --with ruff ruff check src tests
+        run: uv run --with ruff ruff check src tests benchmarks/model_arena.py vscode-ligong/scripts
 
       - name: Build wheel & sdist
         run: uv build
+
+  vscode-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run VS Code extension unit tests
+        working-directory: vscode-ligong
+        run: npm test
+
+      - name: Package VSIX and verify archive contents
+        run: |
+          python3 vscode-ligong/scripts/package_vsix.py dist/ligong-statusbar.vsix
+          python3 -c '
+          import zipfile
+          with zipfile.ZipFile("dist/ligong-statusbar.vsix") as zf:
+              names = set(zf.namelist())
+              for req in (
+                  "[Content_Types].xml",
+                  "extension.vsixmanifest",
+                  "extension/package.json",
+                  "extension/src/extension.js",
+                  "extension/src/state.js",
+                  "extension/src/studioHtml.js",
+                  "extension/media/icon.png",
+                  "extension/media/sidebar.svg",
+              ):
+                  assert req in names, f"Missing {req} in VSIX"
+              print("Verified VSIX entries:", len(names))
+          '
+
+      - name: Upload VSIX CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ligong-statusbar-vsix
+          path: dist/ligong-statusbar.vsix
+          retention-days: 14

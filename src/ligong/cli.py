@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .backends import (
     DEFAULT_BACKEND_FALLBACK,
     SUPPORTED_BACKENDS,
@@ -984,6 +985,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"idle_timeout={DEFAULT_IDLE_TIMEOUT_SECONDS}s, max_runtime={DEFAULT_MAX_RUNTIME_SECONDS}s."
         ),
     )
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common_exec_flags(p: argparse.ArgumentParser) -> None:

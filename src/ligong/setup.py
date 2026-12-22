@@ -15,6 +15,7 @@ try:
 except ImportError:  # Python 3.10
     import tomli as tomllib
 
+from . import __version__
 from .config import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_REASONING_EFFORT_FALLBACK,
@@ -378,7 +379,7 @@ def _build_antigravity_plugin_manifest() -> str:
             "Runtime delegation guardrails for Ligong: redirects built-in code/research subagents "
             "to local `ligong` workers and injects debounced Phase-0 / agent-usage reminders in long turns."
         ),
-        "version": "0.2.0",
+        "version": __version__,
         "repository": "https://github.com/qianxunslimg/ligong-qoder-mcp",
     }
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"

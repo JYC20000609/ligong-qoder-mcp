@@ -10,8 +10,9 @@
 [![MCP](https://img.shields.io/badge/MCP-2.x-6B4FBB?logo=anthropic&logoColor=white)](https://modelcontextprotocol.io/)
 [![uv](https://img.shields.io/badge/Package_Manager-uv-DE5FE9?logo=astral&logoColor=white)](https://docs.astral.sh/uv/)
 [![CI](https://github.com/qianxunslimg/ligong-qoder-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/qianxunslimg/ligong-qoder-mcp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/qianxunslimg/ligong-qoder-mcp?color=10B981)](https://github.com/qianxunslimg/ligong-qoder-mcp/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981)](LICENSE)
-[![Default Model](https://img.shields.io/badge/Default-Qwen4--Max_(max)-2563EB)](#-环境变量)
+[![Default Model](https://img.shields.io/badge/Default-Auto_(auto)-2563EB)](#-环境变量)
 
 [核心痛点](#-为什么需要-ligong) •
 [架构流程](#-架构与工作流) •
