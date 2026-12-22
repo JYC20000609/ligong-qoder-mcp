@@ -306,6 +306,99 @@ class TestHooks(unittest.TestCase):
             # Same turn re-invocation is debounced
             self.assertEqual(dispatch_hook_payload(payload, home_dir=root, env={}), {})
 
+    def test_pre_invocation_respects_delegation_profile_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            # Transcript with 2 file edits: silent in heavy & balanced, nudges in eco
+            t_two = root / "two_edits.jsonl"
+            _write_transcript(
+                t_two,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Update files"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "/work/a.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/b.py"}},
+                        ],
+                    },
+                ],
+            )
+            payload_two = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 1,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_two),
+                "artifactDirectoryPath": str(root / "art_eco"),
+            }
+            state_file.write_text(json.dumps({"enabled": True, "profile": "balanced"}), encoding="utf-8")
+            self.assertEqual(dispatch_hook_payload(payload_two, home_dir=root, env=env), {})
+
+            state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
+            res_eco = dispatch_hook_payload(payload_two, home_dir=root, env=env)
+            self.assertIn("injectSteps", res_eco)
+            self.assertIn("eco", res_eco["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Heavy profile stays silent on routine 4-file edits, only nudges on heavy exploration (>=10)
+            t_four_edits = root / "four_edits.jsonl"
+            _write_transcript(
+                t_four_edits,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Code feature"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": f"/work/f{i}.py"}}
+                            for i in range(4)
+                        ],
+                    },
+                ],
+            )
+            state_file.write_text(json.dumps({"enabled": True, "profile": "heavy"}), encoding="utf-8")
+            payload_heavy_edit = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 1,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_four_edits),
+                "artifactDirectoryPath": str(root / "art_heavy1"),
+            }
+            self.assertEqual(dispatch_hook_payload(payload_heavy_edit, home_dir=root, env=env), {})
+
+            t_heavy_explore = root / "heavy_explore.jsonl"
+            _write_transcript(
+                t_heavy_explore,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Audit repo"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "read_file", "args": {"Path": f"/work/r{i}.log"}}
+                            for i in range(10)
+                        ],
+                    },
+                ],
+            )
+            payload_heavy_exp = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 1,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_heavy_explore),
+                "artifactDirectoryPath": str(root / "art_heavy2"),
+            }
+            res_heavy = dispatch_hook_payload(payload_heavy_exp, home_dir=root, env=env)
+            self.assertIn("injectSteps", res_heavy)
+            self.assertIn("heavy", res_heavy["injectSteps"][0]["systemMessage"]["systemMessage"])
+
     def test_stdio_hook_fast_and_fails_open_on_invalid_json(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "ligong.hooks"],

@@ -339,15 +339,24 @@ ligong stats --stats-file /path/to/stats.jsonl
 | **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
 | **VS Code / Cursor 工坊面板** | `ligong setup vscode` | 零依赖打包并安装 `vscode-ligong` 状态栏胶囊与微缩工坊侧边栏（直切模型/推理强度、内嵌实时思考流、各模型账单详单、零终端弹窗） | 悬停 / 点击胶囊直达 |
 
-### 全局一键开关与默认模型切换
+### 全局开关、委派强度档位与默认模型切换
 
-当主模型额度充裕、希望追求极致响应速度时，或需要切换默认力工模型/后端时，可在 VS Code「力工工坊」侧边栏一键点选，也可通过命令行切换（保留所有自定义规则）：
+根据主模型剩余额度，可通过 CLI 或 VS Code 控制台顶部 4 格分段条（`暂停 | 仅重活 | 均衡 | 省大脑`）随时按**职责角色边界**调整委派强度（不硬编码文件数，一键同步更新所有大脑规则与运行时 Hook）：
+
+| 档位 | 命令 | 职责分工（下放给 Ligong vs 留给大脑） |
+| :--- | :--- | :--- |
+| **`off`（暂停）** | `ligong off` | 100% 大脑直做，停用自动委派与运行时 Hook |
+| **`heavy`（仅重活）** | `ligong mode heavy` | 常规编码/修 Bug/文档留给大脑；仅隔离高噪声探索（大日志/DB、跨仓盘点）与并行扇出 |
+| **`balanced`（均衡 · 默认）** | `ligong mode balanced` | 架构决策、轻量小改、Diff 验收与交互式外部操作留大脑；探索审计与方案拍板后的施工/测试交给 Ligong |
+| **`eco`（省大脑）** | `ligong mode eco` | 纯指挥官模式：探索、数据预处理、编码/测试与长文档编写全部外包，大脑只做拍板与看摘要/Diff |
 
 ```bash
-ligong off                        # ⏸️ 切回主大脑直做模式（全速、停用自动委派与运行时 Hook）
-ligong on                         # ⚡ 恢复全局自动委派模式（恢复 Phase-0 规则与运行时 Hook）
-ligong mode                       # 🔍 查看当前全局模式与默认模型状态
-ligong model Ultimate -e max      # ⚙️ 切换默认力工模型与推理强度（持久化至 ~/.config/ligong/state.json）
+ligong mode eco                   # 🔋 切到纯指挥官模式（最大化省大脑配额）
+ligong mode balanced              # ⚖️ 切回默认均衡模式（架构/施工分离）
+ligong mode heavy                 # ⚡ 切到仅重活模式（大脑额度充裕时追求丝滑直做）
+ligong off / ligong on            # ⏸️ 暂停 / 恢复自动委派（保留上次所选档位）
+ligong mode                       # 🔍 查看当前全局模式、档位与默认模型状态
+ligong model Auto -e auto         # ⚙️ 切换默认力工模型与推理强度（持久化至 ~/.config/ligong/state.json）
 ligong model --reset              # 🔄 恢复内置默认模型配置（Auto · auto）
 ```
 

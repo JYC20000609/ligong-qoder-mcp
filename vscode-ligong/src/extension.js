@@ -7,6 +7,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const {
+  DELEGATION_PROFILES,
   EFFORT_OPTIONS,
   computeTooltipSignature,
   formatDurationShort,
@@ -74,21 +75,31 @@ function cmdUri(command, argObj) {
 }
 
 // Clean Codicon hover card — zero emojis, zero chunibyo copy, zero flicker
+const PROFILE_LABELS = {
+  off: "已暂停 (主模型直连)",
+  heavy: "仅重活 (上下文隔离)",
+  balanced: "均衡 (架构/施工分离)",
+  eco: "省大脑 (纯指挥官)",
+};
+
 function buildHoverMarkdown(snapshot) {
   const md = new vscode.MarkdownString("", true);
   md.isTrusted = true;
   md.supportThemeIcons = true;
 
+  const effProfile = snapshot.effectiveProfile || (snapshot.enabled ? (snapshot.profile || "balanced") : "off");
   const modeBadge = snapshot.enabled
-    ? "$(pass-filled) **自动委派已开启**"
+    ? `$(pass-filled) **${PROFILE_LABELS[effProfile] || "均衡"}**`
     : "$(circle-slash) **已暂停 (主模型直连)**";
-  const toggleAction = snapshot.enabled
-    ? `[暂停](${cmdUri("ligong.turnOff")})`
-    : `[开启](${cmdUri("ligong.turnOn")})`;
-  const prefs = snapshot.prefs || { defaultBackend: "qoder", activeModel: "Auto", activeEffort: "auto" };
-  const backendTag = prefs.defaultBackend === "codex" ? "Codex" : "Qoder";
+  const profileLinks = ["off", "heavy", "balanced", "eco"]
+    .map((p) => {
+      const label = p === "off" ? "暂停" : p === "heavy" ? "仅重活" : p === "balanced" ? "均衡" : "省大脑";
+      return p === effProfile ? `**${label}**` : `[${label}](${cmdUri("ligong.setProfile", p)})`;
+    })
+    .join(" · ");
 
-  md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);
+  md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);
+  md.appendMarkdown(`$(sliders) 档位：${profileLinks}\n\n`);
 
   if (snapshot.todayStats.tasks > 0 || snapshot.allTimeStats.tasks > 0) {
     md.appendMarkdown(
@@ -241,6 +252,11 @@ function activate(context) {
       case "toggleMode":
         vscode.commands.executeCommand("ligong.toggleMode");
         break;
+      case "setProfile":
+        if (msg.profile) {
+          vscode.commands.executeCommand("ligong.setProfile", msg.profile);
+        }
+        break;
       case "setPreferences": {
         const prefs = writeWorkerPreferences(stateFile, msg.patch || {});
         render();
@@ -382,6 +398,23 @@ function activate(context) {
     }
   }
 
+  async function setProfile(profile) {
+    const clean = String(profile || "").trim().toLowerCase();
+    if (!["off", "heavy", "balanced", "eco"].includes(clean)) return;
+    try {
+      const cliArgs = clean === "off" ? ["off"] : ["mode", clean];
+      await runLigongCli(cliArgs);
+      render();
+      vscode.window.setStatusBarMessage(
+        `Ligong 委派档位已切换: ${PROFILE_LABELS[clean] || clean}`,
+        3500
+      );
+    } catch (err) {
+      render();
+      vscode.window.showErrorMessage(`Ligong 档位切换失败: ${err.message}`);
+    }
+  }
+
   async function revealStudio(options = {}) {
     if (options.focusTaskId) {
       focusedStreamTaskId = options.focusTaskId;
@@ -435,6 +468,23 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ligong.turnOn", () => setMode(true)),
     vscode.commands.registerCommand("ligong.turnOff", () => setMode(false)),
+    vscode.commands.registerCommand("ligong.setProfile", async (targetProfile) => {
+      if (typeof targetProfile === "string" && targetProfile) {
+        await setProfile(targetProfile);
+        return;
+      }
+      const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
+      const items = DELEGATION_PROFILES.map((p) => ({
+        label: `${p.id === snap.effectiveProfile ? "$(check) " : ""}${p.label}`,
+        description: p.desc,
+        profile: p.id,
+      }));
+      const picked = await vscode.window.showQuickPick(items, {
+        title: "切换 Ligong 委派强度档位",
+        placeHolder: `当前：${PROFILE_LABELS[snap.effectiveProfile] || snap.effectiveProfile}`,
+      });
+      if (picked) await setProfile(picked.profile);
+    }),
     vscode.commands.registerCommand("ligong.toggleMode", () => {
       const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
       return setMode(!snap.enabled);

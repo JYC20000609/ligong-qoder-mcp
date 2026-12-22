@@ -127,9 +127,20 @@ function cleanActivity(raw) {
   return s.length > 76 ? `${s.slice(0, 75)}…` : s;
 }
 
+const DELEGATION_PROFILES = [
+  { id: "off", label: "暂停", desc: "主模型直连" },
+  { id: "heavy", label: "仅重活", desc: "常规大脑直做 · 仅隔离重探索与并行" },
+  { id: "balanced", label: "均衡", desc: "架构与验收留大脑 · 探索与施工外包" },
+  { id: "eco", label: "省大脑", desc: "纯指挥官 · 编码探索与长文档全外包" },
+];
+const VALID_ACTIVE_PROFILES = new Set(["heavy", "balanced", "eco"]);
+
 function readWorkerPreferences(stateFile) {
   const data = readJsonSafe(stateFile) || {};
   const enabled = data.enabled !== false;
+  const rawProfile = String(data.profile || "").trim().toLowerCase();
+  const profile = VALID_ACTIVE_PROFILES.has(rawProfile) ? rawProfile : "balanced";
+  const effectiveProfile = enabled ? profile : "off";
   const defaultBackend = String(data.default_backend || "qoder").trim().toLowerCase() === "codex"
     ? "codex"
     : "qoder";
@@ -143,6 +154,8 @@ function readWorkerPreferences(stateFile) {
   return {
     enabled,
     mode: enabled ? "on" : "off",
+    profile,
+    effectiveProfile,
     defaultBackend,
     qoderModel,
     qoderEffort,
@@ -617,6 +630,8 @@ function readSnapshot(opts = {}) {
   return {
     enabled: prefs.enabled,
     mode: prefs.mode,
+    profile: prefs.profile,
+    effectiveProfile: prefs.effectiveProfile,
     prefs,
     catalogs,
     effortOptions: EFFORT_OPTIONS,
@@ -679,6 +694,7 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
 function computeTooltipSignature(snapshot) {
   return JSON.stringify({
     enabled: snapshot.enabled,
+    effectiveProfile: snapshot.effectiveProfile || (snapshot.enabled ? "balanced" : "off"),
     prefs: snapshot.prefs
       ? [snapshot.prefs.defaultBackend, snapshot.prefs.activeModel, snapshot.prefs.activeEffort]
       : null,
@@ -710,20 +726,25 @@ function formatStatusBarPresentation(snapshot, showToday = true) {
     };
   }
 
+  const effProfile = snapshot.effectiveProfile || "balanced";
+  const profileBadge = effProfile === "eco" ? "省流" : effProfile === "heavy" ? "仅重活" : "";
+
   if (showToday && snapshot.todayStats.tasks > 0 && snapshot.todayStats.contextTokens >= 1000) {
+    const mid = profileBadge ? `${profileBadge} · ` : "";
     return {
-      text: `$(zap) Ligong · ${formatTokenShort(snapshot.todayStats.contextTokens)}`,
+      text: `$(zap) Ligong · ${mid}${formatTokenShort(snapshot.todayStats.contextTokens)}`,
       tone: "on",
     };
   }
 
   return {
-    text: "$(zap) Ligong",
+    text: profileBadge ? `$(zap) Ligong · ${profileBadge}` : "$(zap) Ligong",
     tone: "on",
   };
 }
 
 module.exports = {
+  DELEGATION_PROFILES,
   EFFORT_OPTIONS,
   QODER_MODEL_PRESETS,
   cleanActivity,

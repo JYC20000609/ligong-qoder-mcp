@@ -74,6 +74,11 @@
         "category": "Ligong"
       },
       {
+        "command": "ligong.setProfile",
+        "title": "Ligong: Switch Delegation Profile (Off / Heavy / Balanced / Eco)",
+        "category": "Ligong"
+      },
+      {
         "command": "ligong.turnOn",
         "title": "Ligong: Enable Auto-Delegation",
         "category": "Ligong"

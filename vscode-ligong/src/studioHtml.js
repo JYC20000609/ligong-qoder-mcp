@@ -104,6 +104,7 @@ function buildStudioHtml(nonce) {
   }
   .status-dot.pulse { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6); animation: pulse 1.8s infinite; }
   .status-dot.amber { background: var(--amber); }
+  .status-dot.sky { background: var(--sky); }
   .status-dot.rose { background: var(--rose); }
   .status-dot.muted { background: #71717a; }
   @keyframes pulse {
@@ -132,6 +133,41 @@ function buildStudioHtml(nonce) {
     background: rgba(255, 255, 255, 0.09);
     color: var(--fg);
     font-weight: 600;
+  }
+
+  /* 4-tier Delegation Profile Bar */
+  .profile-bar {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
+    padding: 3px; margin-top: 9px; border-radius: 7px;
+    background: var(--surface-subtle); border: 1px solid var(--border);
+  }
+  .profile-btn {
+    cursor: pointer; border: 1px solid transparent; background: transparent;
+    color: var(--muted); font-size: 11px; font-weight: 500;
+    padding: 4px 2px; border-radius: 5px; text-align: center;
+    transition: all 0.14s ease;
+  }
+  .profile-btn:hover { color: var(--fg); }
+  .profile-btn.active {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.42);
+    color: #34d399;
+    font-weight: 600;
+  }
+  .profile-btn.active[data-profile="off"] {
+    background: rgba(148, 163, 184, 0.12);
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
+  .profile-btn.active[data-profile="heavy"] {
+    background: rgba(56, 189, 248, 0.13);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: var(--sky);
+  }
+  .profile-btn.active[data-profile="eco"] {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: var(--amber);
   }
 
   .saved-hint {
@@ -335,10 +371,16 @@ function buildStudioHtml(nonce) {
             <div class="brand-sub" id="modeSubtitle">自动委派已开启</div>
           </div>
         </div>
-        <button class="mode-toggle" id="toggleBtn" title="切换全局 Ligong 自动委派状态">
+        <button class="mode-toggle" id="toggleBtn" title="一键暂停或恢复 Ligong">
           <span class="status-dot" id="toggleDot"></span>
-          <span id="toggleText">已开启</span>
+          <span id="toggleText">均衡</span>
         </button>
+      </div>
+      <div class="profile-bar" id="profileBar" role="radiogroup" aria-label="委派强度档位">
+        <button class="profile-btn" data-profile="off" title="主模型直连，暂停自动委派">暂停</button>
+        <button class="profile-btn" data-profile="heavy" title="大脑主做常规编码，仅隔离重日志/跨仓审计与并行批处理">仅重活</button>
+        <button class="profile-btn active" data-profile="balanced" title="架构决策与验收留大脑，探索与方案后施工交给 Ligong">均衡</button>
+        <button class="profile-btn" data-profile="eco" title="纯指挥官模式：编码、探索、预处理与长文档全部外包，最大化省大脑额度">省大脑</button>
       </div>
     </div>
 
@@ -473,12 +515,38 @@ function buildStudioHtml(nonce) {
     savedFlashTimer = setTimeout(() => el.classList.remove('visible'), 1800);
   }
 
+  const PROFILE_META = {
+    off:      { badge: '已暂停', sub: '主模型直连 · 暂停自动委派', dot: 'muted' },
+    heavy:    { badge: '仅重活', sub: '常规直做 · 仅隔离重探索与并行', dot: 'sky' },
+    balanced: { badge: '均衡',   sub: '架构验收留大脑 · 探索施工外包', dot: '' },
+    eco:      { badge: '省大脑', sub: '纯指挥官 · 编码与长文档全外包', dot: 'amber' },
+  };
+
   document.getElementById('toggleBtn').addEventListener('click', () => {
     if (currentSnap) {
       currentSnap.enabled = !currentSnap.enabled;
+      currentSnap.effectiveProfile = currentSnap.enabled ? (currentSnap.profile || 'balanced') : 'off';
       renderHeaderAndQueue(currentSnap);
     }
     vscode.postMessage({ type: 'toggleMode' });
+  });
+
+  document.getElementById('profileBar').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-profile]');
+    if (!btn) return;
+    const target = btn.getAttribute('data-profile');
+    if (currentSnap) {
+      if (target === 'off') {
+        currentSnap.enabled = false;
+        currentSnap.effectiveProfile = 'off';
+      } else {
+        currentSnap.enabled = true;
+        currentSnap.profile = target;
+        currentSnap.effectiveProfile = target;
+      }
+      renderHeaderAndQueue(currentSnap);
+    }
+    vscode.postMessage({ type: 'setProfile', profile: target });
   });
 
   document.getElementById('toggleStatsBtn').addEventListener('click', () => {
@@ -606,16 +674,20 @@ function buildStudioHtml(nonce) {
 
   function renderHeaderAndQueue(snap) {
     const enabled = Boolean(snap.enabled);
+    const effProfile = snap.effectiveProfile || (enabled ? (snap.profile || 'balanced') : 'off');
+    const meta = PROFILE_META[effProfile] || PROFILE_META.balanced;
     document.getElementById('logoBox').classList.toggle('off', !enabled);
-    document.getElementById('modeSubtitle').textContent = enabled
-      ? '自动委派已开启 · 省配额模式'
-      : '自动委派已暂停 · 主模型直连';
+    document.getElementById('modeSubtitle').textContent = meta.sub;
 
     const btn = document.getElementById('toggleBtn');
     const dot = document.getElementById('toggleDot');
     btn.classList.toggle('off', !enabled);
-    dot.className = enabled ? 'status-dot' : 'status-dot muted';
-    document.getElementById('toggleText').textContent = enabled ? '已开启' : '已暂停';
+    dot.className = meta.dot ? ('status-dot ' + meta.dot) : 'status-dot';
+    document.getElementById('toggleText').textContent = meta.badge;
+
+    document.querySelectorAll('#profileBar .profile-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-profile') === effProfile);
+    });
 
     const qMeta = document.getElementById('queueMeta');
     const container = document.getElementById('activeContainer');

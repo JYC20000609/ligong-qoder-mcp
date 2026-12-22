@@ -84,9 +84,20 @@ test("clean Codicon ON vs OFF presentation and per-model stats breakdown", () =>
     assert.equal(snap.daily7.length, 7);
     assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 39.0k");
 
-    fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: false }), "utf8");
+    fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: true, profile: "eco" }), "utf8");
+    snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
+    assert.equal(snap.effectiveProfile, "eco");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 省流 · 39.0k");
+
+    fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: true, profile: "heavy" }), "utf8");
+    snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
+    assert.equal(snap.effectiveProfile, "heavy");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 仅重活 · 39.0k");
+
+    fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: false, profile: "eco" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.enabled, false);
+    assert.equal(snap.effectiveProfile, "off");
     const offPres = formatStatusBarPresentation(snap);
     assert.equal(offPres.tone, "off");
     assert.equal(offPres.text, "$(circle-slash) Ligong · OFF");
@@ -185,6 +196,9 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.equal(cleanActivity("turn 5: thinking:Checking edge cases"), "Thinking · Checking edge cases");
 
   const html = buildStudioHtml("nonce123");
+  assert.match(html, /profileBar/);
+  assert.match(html, /仅重活/);
+  assert.match(html, /省大脑/);
   assert.match(html, /运行队列/);
   assert.match(html, /liveDrawer/);
   assert.match(html, /statsDrawer/);

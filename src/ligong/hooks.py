@@ -7,12 +7,35 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Thresholds for PreInvocation agent-usage-reminder (modeled after Oh-My-OpenCode's
-# `agent-usage-reminder` hook). Small, atomic tasks never cross these thresholds.
+# Debounced thresholds for PreInvocation agent-usage-reminder (profile-aware).
 EDIT_REMINDER_THRESHOLD = 3
 EXPLORE_REMINDER_THRESHOLD = 5
 CONTEXT_REFRESH_STEP_THRESHOLD = 40
 COOLDOWN_PLANNER_STEPS = 12
+
+_PROFILE_HOOK_CONFIG: dict[str, dict[str, int | bool]] = {
+    # Context-Isolation (`heavy`): keep routine editing silent; only nudge on prolonged noisy exploration.
+    "heavy": {
+        "nudge_edits": False,
+        "edit_threshold": 999,
+        "explore_threshold": 10,
+        "phase0_step_threshold": 60,
+    },
+    # Architect/Editor (`balanced`): default balanced guardrails.
+    "balanced": {
+        "nudge_edits": True,
+        "edit_threshold": EDIT_REMINDER_THRESHOLD,
+        "explore_threshold": EXPLORE_REMINDER_THRESHOLD,
+        "phase0_step_threshold": CONTEXT_REFRESH_STEP_THRESHOLD,
+    },
+    # Pure Orchestrator (`eco`): remind early when Brain starts coding/exploring/writing long docs solo.
+    "eco": {
+        "nudge_edits": True,
+        "edit_threshold": 2,
+        "explore_threshold": 4,
+        "phase0_step_threshold": 24,
+    },
+}
 
 _EDIT_TOOLS = frozenset(
     {
@@ -61,6 +84,28 @@ def _state_file_path(home: Path, env_map: dict[str, str]) -> Path:
     xdg = env_map.get("XDG_CONFIG_HOME", "").strip()
     base = Path(xdg).expanduser() if xdg else home / ".config"
     return base / "ligong" / "state.json"
+
+
+def get_active_delegation_profile(
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Return active delegation profile (`heavy` / `balanced` / `eco`) from state.json."""
+    env_map = env if env is not None else os.environ
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    state_path = _state_file_path(home, env_map)
+    if not state_path.is_file():
+        return "balanced"
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            prof = str(data.get("profile") or "").strip().lower()
+            if prof in _PROFILE_HOOK_CONFIG:
+                return prof
+    except (OSError, json.JSONDecodeError):
+        return "balanced"
+    return "balanced"
 
 
 def is_globally_enabled(
@@ -373,9 +418,9 @@ def handle_pre_tool_use(
             "[Ligong Policy] Do not spawn built-in subagents (`research` / `self`) — they consume "
             "primary Brain quota. Delegate via `run_command(WaitMsBeforeAsync=500)` (never pass `-m`/`--reasoning-effort` unless user asked):\n"
             "- Pin exact file paths, symbol/line anchors, scope boundaries, and 1 verification command in `<spec>` to skip blind search.\n"
-            "- ≥4 repos/modules, ≥6 files across dirs, or ≥3 independent angles → MUST shard into 2-4 parallel tasks via `ligong batch --cwd <dir> --tasks-file <file> --concurrency 4`.\n"
+            "- Independent repos, modules, or review/analysis angles → shard into 2-4 parallel tasks via `ligong batch --cwd <dir> --tasks-file <file> --concurrency 4`.\n"
             "- Single bounded scouting/review/analysis: `ligong run --cwd <dir> --read-only \"<spec>\"` (add `--output-dir <dir>` for persistent reports)\n"
-            "- Single bounded coding/test-fix task: `ligong run --cwd <dir> --worktree-name <slug> \"<spec>\"`"
+            "- Single bounded coding/test-fix/doc task: `ligong run --cwd <dir> --worktree-name <slug> \"<spec>\"`"
         ),
     }
 
@@ -386,7 +431,7 @@ def handle_pre_invocation(
     home_dir: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Inject a debounced `agent-usage-reminder` when Brain drifts into solo heavy work."""
+    """Inject a debounced `agent-usage-reminder` when Brain drifts outside its active profile role."""
     cwd = str(payload.get("cwd") or "")
     workspaces = payload.get("workspacePaths")
     ws_list = workspaces if isinstance(workspaces, list) else []
@@ -400,6 +445,9 @@ def handle_pre_invocation(
     if t_stats["ligong_used_in_turn"]:
         return {}
 
+    profile = get_active_delegation_profile(home_dir=home_dir, env=env)
+    cfg = _PROFILE_HOOK_CONFIG[profile]
+
     invocation_num = payload.get("invocationNum")
     inv_num = int(invocation_num) if isinstance(invocation_num, int) else 0
 
@@ -408,38 +456,49 @@ def handle_pre_invocation(
     turn_anchor = t_stats["turn_anchor_idx"]
     planner_steps = t_stats["planner_steps_in_turn"]
 
-    # Case 1: Long-session start-of-turn Phase 0 refresh (only when session has >= 40 steps
-    # and ligong hasn't been used recently, debounced once per user turn at invocationNum == 0).
+    # Case 1: Long-session start-of-turn Phase 0 refresh (debounced once per user turn).
     if (
         inv_num == 0
-        and t_stats["total_steps"] >= CONTEXT_REFRESH_STEP_THRESHOLD
+        and t_stats["total_steps"] >= int(cfg["phase0_step_threshold"])
         and not t_stats["ligong_used_recently"]
         and state.get("last_phase0_turn") != turn_anchor
     ):
         if state_path:
             state["last_phase0_turn"] = turn_anchor
             _save_hook_state(state_path, state)
+        if profile == "heavy":
+            phase0_msg = (
+                "[Ligong Phase-0 Gate · heavy] Context-isolation reminder: keep routine coding/edits on Brain, "
+                "but offload high-noise throwaway exploration (large logs/DBs, cross-repo audits) and parallel fan-out "
+                "via `ligong run --read-only` or `ligong batch --concurrency 4` so Brain context stays clean."
+            )
+        elif profile == "eco":
+            phase0_msg = (
+                "[Ligong Phase-0 Gate · eco] Pure-Orchestrator reminder: keep ONLY design decisions, concise spec writing, "
+                "`git diff`/summary acceptance, trivial 1-2 line fixes, and interactive external ops on Brain; "
+                "delegate exploration, data preprocessing, coding/tests, and long-form doc/report authoring via `ligong run` / `ligong batch` "
+                "(do not pull full large files or verbose reports back into Brain context)."
+            )
+        else:
+            phase0_msg = (
+                "[Ligong Phase-0 Gate · balanced] Architect/Editor reminder — classify before acting: "
+                "keep quick inline tweaks, design trade-offs, diff review, and interactive external ops on Brain; "
+                "delegate exploration/isolation (cross-repo audits, reviews, large log/DB analysis via `--read-only`) "
+                "and post-design implementation/testing/doc drafting via `ligong run` or `ligong batch --concurrency 4`."
+            )
         return {
-            "injectSteps": [
-                {
-                    "systemMessage": {
-                        "systemMessage": (
-                            "[Ligong Phase-0 Gate] Long-session reminder — classify before acting: "
-                            "keep atomic edits, clarifying Qs, architecture decisions, and live external/remote ops on Brain; "
-                            "MUST delegate multi-module/repo scouting, code/PR reviews, log/data analysis + report drafting (`--read-only`), "
-                            "and clear multi-file implementation or test/CI fix loops. "
-                            "For speed: pin exact file/symbol coordinates + scope boundaries in `<spec>`, and shard ≥4 repos/modules or ≥3 angles into `ligong batch --concurrency 4`."
-                        )
-                    }
-                }
-            ],
+            "injectSteps": [{"systemMessage": {"systemMessage": phase0_msg}}],
             "terminationBehavior": "",
         }
 
-    # Case 2: Mid-turn drift detector (Brain doing bulk edits or extended local exploration solo).
+    # Case 2: Mid-turn drift detector aligned with active profile role boundaries.
     distinct_edits = len(t_stats["edited_files"])
-    crossed_edit = t_stats["edit_calls"] >= EDIT_REMINDER_THRESHOLD or distinct_edits >= EDIT_REMINDER_THRESHOLD
-    crossed_explore = t_stats["explore_calls"] >= EXPLORE_REMINDER_THRESHOLD
+    edit_limit = int(cfg["edit_threshold"])
+    explore_limit = int(cfg["explore_threshold"])
+    crossed_edit = bool(cfg["nudge_edits"]) and (
+        t_stats["edit_calls"] >= edit_limit or distinct_edits >= edit_limit
+    )
+    crossed_explore = t_stats["explore_calls"] >= explore_limit
     if not (crossed_edit or crossed_explore):
         return {}
 
@@ -458,20 +517,28 @@ def handle_pre_invocation(
     else:
         detail = f"{t_stats['explore_calls']} local read/command steps"
 
+    if profile == "heavy":
+        nudge_body = (
+            f"[Ligong Agent-Usage Reminder · heavy] Detected {detail} on Brain without `ligong`. "
+            "If this is high-noise exploration (large logs/DBs, wide cross-repo audit) or parallelizable work, "
+            "isolate it via `ligong run --read-only` or `ligong batch` so Brain context stays lean; ignore for routine direct work."
+        )
+    elif profile == "eco":
+        nudge_body = (
+            f"[Ligong Agent-Usage Reminder · eco] Detected {detail} executed directly on Brain in `eco` mode. "
+            "Hand off remaining exploration, coding, testing, or long-form doc authoring via `ligong run` / `ligong batch` "
+            "(pin coordinates you already found and request a concise summary/diff instead of reading full files into Brain)."
+        )
+    else:
+        nudge_body = (
+            f"[Ligong Agent-Usage Reminder · balanced] Detected {detail} executed directly on Brain without `ligong`. "
+            "If remaining work involves implementation, test/lint/CI fix loops, cross-repo auditing, "
+            "or log/data analysis & report generation, hand off the rest via `ligong run` or `ligong batch` now "
+            "(pin exact coordinates into `<spec>`; ignore if finishing a small inline tweak or interactive external op)."
+        )
+
     return {
-        "injectSteps": [
-            {
-                "systemMessage": {
-                    "systemMessage": (
-                        f"[Ligong Agent-Usage Reminder] Detected {detail} executed directly on Brain in this turn without `ligong`. "
-                        "If remaining work involves multi-file edits, test/lint/CI fix loops, cross-repo/module auditing, "
-                        "or dataset/log analysis & report generation, hand off the rest via `ligong run` or `ligong batch` now "
-                        "(pin exact file paths/lines you already found into `<spec>`, and use `ligong batch` if ≥4 modules/repos or ≥3 angles; "
-                        "ignore if finishing a small inline tweak or live external operation)."
-                    )
-                }
-            }
-        ],
+        "injectSteps": [{"systemMessage": {"systemMessage": nudge_body}}],
         "terminationBehavior": "",
     }
 

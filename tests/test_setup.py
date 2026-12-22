@@ -324,6 +324,60 @@ class TestSetupBrain(unittest.TestCase):
                 parser = build_parser()
                 self.assertEqual(parser.parse_args(["model"]).command, "model")
 
+    def test_delegation_profiles_switch_rules_and_persist_across_pause(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            state_file = home / ".config" / "ligong" / "state.json"
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            setup_brain("antigravity", home_dir=home)
+            setup_brain("codex", home_dir=home)
+            setup_brain("claude", home_dir=home)
+
+            # Default profile is balanced
+            st0 = get_global_mode(home_dir=home, env=env)
+            self.assertEqual(st0["profile"], "balanced")
+            self.assertEqual(st0["effective_profile"], "balanced")
+
+            # Switch to heavy (Context-Isolation Mode)
+            r_heavy = set_global_mode(True, profile="heavy", home_dir=home, env=env)
+            self.assertEqual(r_heavy["profile"], "heavy")
+            self.assertEqual(r_heavy["effective_profile"], "heavy")
+            g_heavy = (home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
+            self.assertIn("Context-Isolation Mode (`heavy`)", g_heavy)
+            self.assertIn("Keep on Brain (default)", g_heavy)
+
+            # Switch to eco (Minimal-Brain Orchestrator)
+            r_eco = set_global_mode(True, profile="eco", home_dir=home, env=env)
+            self.assertEqual(r_eco["profile"], "eco")
+            g_eco = (home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
+            self.assertIn("Minimal-Brain Orchestrator (`eco`)", g_eco)
+            self.assertIn("NEVER pull full raw files", g_eco)
+            self.assertIn(
+                "Minimal-Brain Orchestrator (`eco`)",
+                (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "Minimal-Brain Orchestrator (`eco`)",
+                (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8"),
+            )
+
+            # Pause then resume preserves `eco` profile!
+            r_off = set_global_mode(False, home_dir=home, env=env)
+            self.assertEqual(r_off["effective_profile"], "off")
+            self.assertEqual(r_off["profile"], "eco")
+            r_on = set_global_mode(True, home_dir=home, env=env)
+            self.assertEqual(r_on["effective_profile"], "eco")
+            self.assertIn(
+                "Minimal-Brain Orchestrator (`eco`)",
+                (home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8"),
+            )
+
+            # CLI parser accepts heavy/balanced/eco
+            parser = build_parser()
+            for prof in ("heavy", "balanced", "eco"):
+                self.assertEqual(parser.parse_args(["mode", prof]).target, prof)
+
 
 if __name__ == "__main__":
     unittest.main()

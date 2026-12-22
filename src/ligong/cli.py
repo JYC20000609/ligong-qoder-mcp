@@ -859,6 +859,7 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
             "default_idle_timeout_seconds": _resolve_idle_timeout(None),
             "default_max_runtime_seconds": _resolve_max_runtime(None),
             "auto_delegation_mode": get_global_mode()["mode"],
+            "delegation_profile": get_global_mode()["effective_profile"],
             "error": "; ".join(errors) or None,
         }
     )
@@ -932,6 +933,9 @@ async def _cmd_mode(args: argparse.Namespace) -> int:
     if target == "toggle":
         current = get_global_mode()["enabled"]
         _print_json(set_global_mode(not current, dry_run=args.dry_run))
+        return 0
+    if target in ("heavy", "balanced", "eco"):
+        _print_json(set_global_mode(True, profile=target, dry_run=args.dry_run))
         return 0
     _print_json(set_global_mode(target == "on", dry_run=args.dry_run))
     return 0
@@ -1190,14 +1194,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mode = sub.add_parser(
         "mode",
-        help="Inspect or switch global Ligong auto-delegation mode (`on` / `off` / `toggle` / `status`).",
+        help="Inspect or switch global Ligong delegation mode (`heavy` / `balanced` / `eco` / `on` / `off` / `toggle` / `status`).",
     )
     p_mode.add_argument(
         "target",
         nargs="?",
-        choices=["on", "off", "toggle", "status"],
+        choices=["on", "off", "toggle", "status", "heavy", "balanced", "eco"],
         default=None,
-        help="Optional action (`status` when omitted).",
+        help="Optional mode or delegation profile (`status` when omitted).",
     )
     p_mode.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
 
