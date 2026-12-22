@@ -958,7 +958,8 @@ function buildStudioHtml(nonce) {
     } else {
       recList.innerHTML = snap.recentJobs.slice(0, 6).map((j) => {
         const dotCls = j.status === 'completed' ? '' : (j.status === 'timeout' ? 'amber' : 'rose');
-        const hint = j.offloadHint ? (' · ' + j.offloadHint) : '';
+        const statusNote = j.status === 'crashed' ? ' · 已中断' : (j.status === 'timeout' ? ' · 超时' : '');
+        const hint = j.offloadHint ? (' · ' + j.offloadHint) : statusNote;
         return \`
           <div class="row-item">
             <div class="row-main" data-stream-row="\${esc(j.taskId)}" title="点击查看事件流">

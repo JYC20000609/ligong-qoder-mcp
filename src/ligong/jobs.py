@@ -308,11 +308,12 @@ def inspect_job(task_id: str, runs_dir: Path | None = None) -> dict[str, Any]:
     last_event_ts = float(meta.get("last_event_ts") or started_at)
     progress_file = Path(meta.get("progress_file") or (job_dir / "progress.md"))
 
+    end_ts = now if status == "running" else float(meta.get("finished_at") or last_event_ts or started_at)
     out = dict(meta)
     out["ok"] = status in ("running", "completed")
     out["status"] = status
     out["pid_alive"] = alive
-    out["elapsed_seconds"] = round(max(0.0, now - started_at), 2)
+    out["elapsed_seconds"] = round(max(0.0, end_ts - started_at), 2)
     out["idle_seconds"] = round(max(0.0, now - last_event_ts), 2)
     out["progress_tail"] = read_progress_tail(progress_file, max_chars=1500)
     if status == "running":
@@ -356,7 +357,10 @@ def list_jobs(limit: int = 20, runs_dir: Path | None = None) -> list[dict[str, A
             status = "crashed"
         duration = meta.get("duration_seconds")
         if duration is None:
-            end = meta.get("finished_at") or time.time()
+            if status == "running":
+                end = meta.get("finished_at") or time.time()
+            else:
+                end = meta.get("finished_at") or meta.get("last_event_ts") or meta.get("started_at") or time.time()
             duration = round(max(0.0, end - (meta.get("started_at") or end)), 2)
         rows.append(
             {

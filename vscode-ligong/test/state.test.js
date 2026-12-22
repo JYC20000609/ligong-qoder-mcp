@@ -185,6 +185,33 @@ test("flicker-free active status item & tooltip signature ignores per-second tic
     assert.equal(formatStatusBarPresentation(snap1).text, formatStatusBarPresentation(snap2).text);
     assert.equal(formatStatusBarPresentation(snap1).text, "$(sync~spin) Ligong · 18 步");
     assert.equal(computeTooltipSignature(snap1), computeTooltipSignature(snap2));
+
+    // Crashed job without finished_at freezes duration at last_event_ts instead of ticking forever
+    const deadId = "q-dead01";
+    const deadDir = path.join(sb.runsDir, deadId);
+    fs.mkdirSync(deadDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(deadDir, "meta.json"),
+      JSON.stringify({
+        task_id: deadId,
+        label: deadId,
+        status: "running",
+        model: "Auto",
+        turns_completed: 97,
+        started_at: baseSec - 300,
+        last_event_ts: baseSec - 60,
+        finished_at: null,
+        pid: 99999999,
+      }),
+      "utf8"
+    );
+    const deadSnap1 = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec });
+    const deadSnap2 = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec + 120 });
+    const d1 = deadSnap1.recentJobs.find((j) => j.taskId === deadId);
+    const d2 = deadSnap2.recentJobs.find((j) => j.taskId === deadId);
+    assert.equal(d1.status, "crashed");
+    assert.equal(d1.durationSeconds, 240);
+    assert.equal(d2.durationSeconds, 240);
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
   }

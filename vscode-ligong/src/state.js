@@ -651,15 +651,31 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
   const src = result || meta || {};
   const startedAt = Number((meta && meta.started_at) || src.started_at || nowSec);
   const finishedAt = Number(src.finished_at || (meta && meta.finished_at) || 0);
-  const durationSeconds = src.duration_seconds != null
-    ? Number(src.duration_seconds)
-    : Math.max(0, (isRunning ? nowSec : (finishedAt || nowSec)) - startedAt);
+  const lastEventAt = Number(src.last_event_ts || (meta && meta.last_event_ts) || 0);
 
   let status = isRunning ? "running" : String(src.status || "completed");
   if (!isRunning && status === "running") {
     const pid = meta && (meta.worker_pid || meta.pid);
     status = pid && isPidAlive(pid) ? "running" : "crashed";
   }
+
+  let endAt = nowSec;
+  if (!isRunning && status !== "running") {
+    if (finishedAt > 0) {
+      endAt = finishedAt;
+    } else if (lastEventAt > 0) {
+      endAt = lastEventAt;
+    } else {
+      try {
+        endAt = fs.statSync(path.join(jobDir, "meta.json")).mtimeMs / 1000;
+      } catch {
+        endAt = startedAt;
+      }
+    }
+  }
+  const durationSeconds = src.duration_seconds != null
+    ? Number(src.duration_seconds)
+    : Math.max(0, endAt - startedAt);
 
   const worktreePath = (meta && meta.worktree_path) || src.worktree_path || null;
   const repoDir = (meta && meta.repo_dir) || src.repo_dir || null;
