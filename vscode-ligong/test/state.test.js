@@ -87,12 +87,12 @@ test("clean Codicon ON vs OFF presentation and per-model stats breakdown", () =>
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: true, profile: "eco" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.effectiveProfile, "eco");
-    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 省流 · 39.0k");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 力工优先 · 39.0k");
 
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: true, profile: "heavy" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.effectiveProfile, "heavy");
-    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 仅重活 · 39.0k");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 主优先 · 39.0k");
 
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: false, profile: "eco" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
@@ -224,8 +224,10 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
 
   const html = buildStudioHtml("nonce123");
   assert.match(html, /profileBar/);
-  assert.match(html, /仅重活/);
-  assert.match(html, /省大脑/);
+  assert.match(html, /balanceTrack/);
+  assert.match(html, /主模型优先/);
+  assert.match(html, /均衡协作/);
+  assert.match(html, /力工优先/);
   assert.match(html, /运行队列/);
   assert.match(html, /liveDrawer/);
   assert.match(html, /statsDrawer/);

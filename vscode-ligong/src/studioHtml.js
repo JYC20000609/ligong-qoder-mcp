@@ -135,39 +135,80 @@ function buildStudioHtml(nonce) {
     font-weight: 600;
   }
 
-  /* 4-tier Delegation Profile Bar */
-  .profile-bar {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
-    padding: 3px; margin-top: 9px; border-radius: 7px;
-    background: var(--surface-subtle); border: 1px solid var(--border);
+  /* Collaboration Strategy Card (Sliding 3-Tier Control + Live Balance Track) */
+  .policy-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-top: 10px; margin-bottom: 6px;
   }
+  .policy-title { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .policy-badge {
+    font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+    padding: 1px 6px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.12); color: #34d399;
+    transition: all 0.2s ease;
+  }
+  .policy-badge.heavy { background: rgba(56, 189, 248, 0.13); color: var(--sky); }
+  .policy-badge.eco { background: rgba(245, 158, 11, 0.14); color: var(--amber); }
+  .policy-badge.off { background: var(--surface-subtle); color: var(--muted); }
+
+  .balance-track {
+    position: relative; height: 4px; border-radius: 999px; overflow: hidden;
+    background: rgba(148, 163, 184, 0.14);
+    display: flex; margin-bottom: 8px;
+  }
+  .balance-brain {
+    height: 100%; background: rgba(148, 163, 184, 0.45);
+    transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+  }
+  .balance-worker {
+    height: 100%; background: linear-gradient(90deg, #10b981, #38bdf8);
+    transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+  }
+  .balance-track.heavy .balance-worker { background: linear-gradient(90deg, #38bdf8, #818cf8); }
+  .balance-track.eco .balance-worker { background: linear-gradient(90deg, #f59e0b, #10b981); }
+  .balance-track.off .balance-worker { background: transparent; }
+
+  .profile-bar {
+    position: relative;
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    padding: 3px; border-radius: 7px;
+    background: var(--surface-subtle); border: 1px solid var(--border);
+    transition: opacity 0.2s ease;
+  }
+  .profile-bar.paused { opacity: 0.62; }
+  .profile-bar.paused:hover { opacity: 0.92; }
+  .profile-thumb {
+    position: absolute; top: 3px; left: 3px; bottom: 3px;
+    width: calc((100% - 6px) / 3);
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.42);
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+    pointer-events: none;
+  }
+  .profile-thumb.heavy {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.42);
+  }
+  .profile-thumb.eco {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+  .profile-thumb.off { opacity: 0; }
   .profile-btn {
-    cursor: pointer; border: 1px solid transparent; background: transparent;
+    position: relative; z-index: 1;
+    cursor: pointer; border: none; background: transparent;
     color: var(--muted); font-size: 11px; font-weight: 500;
-    padding: 4px 2px; border-radius: 5px; text-align: center;
-    transition: all 0.14s ease;
+    padding: 5px 2px; border-radius: 5px; text-align: center;
+    transition: color 0.16s ease;
   }
   .profile-btn:hover { color: var(--fg); }
-  .profile-btn.active {
-    background: rgba(16, 185, 129, 0.14);
-    border-color: rgba(16, 185, 129, 0.42);
-    color: #34d399;
-    font-weight: 600;
-  }
-  .profile-btn.active[data-profile="off"] {
-    background: rgba(148, 163, 184, 0.12);
-    border-color: var(--border-strong);
-    color: var(--fg);
-  }
-  .profile-btn.active[data-profile="heavy"] {
-    background: rgba(56, 189, 248, 0.13);
-    border-color: rgba(56, 189, 248, 0.42);
-    color: var(--sky);
-  }
-  .profile-btn.active[data-profile="eco"] {
-    background: rgba(245, 158, 11, 0.14);
-    border-color: rgba(245, 158, 11, 0.45);
-    color: var(--amber);
+  .profile-btn.active { color: #34d399; font-weight: 600; }
+  .profile-btn.active[data-profile="heavy"] { color: var(--sky); }
+  .profile-btn.active[data-profile="eco"] { color: var(--amber); }
+
+  .policy-desc {
+    margin-top: 7px; font-size: 11px; line-height: 1.45; color: var(--muted);
   }
 
   .saved-hint {
@@ -368,20 +409,32 @@ function buildStudioHtml(nonce) {
           </div>
           <div style="min-width:0">
             <div class="brand-name">Ligong</div>
-            <div class="brand-sub" id="modeSubtitle">自动委派已开启</div>
+            <div class="brand-sub mono" id="modeSubtitle">Auto · auto</div>
           </div>
         </div>
-        <button class="mode-toggle" id="toggleBtn" title="一键暂停或恢复 Ligong">
+        <button class="mode-toggle" id="toggleBtn" title="暂停或恢复自动委派">
           <span class="status-dot" id="toggleDot"></span>
-          <span id="toggleText">均衡</span>
+          <span id="toggleText">已开启</span>
         </button>
       </div>
-      <div class="profile-bar" id="profileBar" role="radiogroup" aria-label="委派强度档位">
-        <button class="profile-btn" data-profile="off" title="主模型直连，暂停自动委派">暂停</button>
-        <button class="profile-btn" data-profile="heavy" title="大脑主做常规编码，仅隔离重日志/跨仓审计与并行批处理">仅重活</button>
-        <button class="profile-btn active" data-profile="balanced" title="架构决策与验收留大脑，探索与方案后施工交给 Ligong">均衡</button>
-        <button class="profile-btn" data-profile="eco" title="纯指挥官模式：编码、探索、预处理与长文档全部外包，最大化省大脑额度">省大脑</button>
+
+      <div class="divider"></div>
+
+      <div class="policy-head">
+        <span class="policy-title">分工策略</span>
+        <span class="policy-badge" id="policyBadge">预计省 ~60% 主额度</span>
       </div>
+      <div class="balance-track" id="balanceTrack" title="左：主模型占比 · 右：Ligong 分担占比">
+        <div class="balance-brain" id="balanceBrain" style="width:40%"></div>
+        <div class="balance-worker" id="balanceWorker" style="width:60%"></div>
+      </div>
+      <div class="profile-bar" id="profileBar" role="radiogroup" aria-label="分工策略">
+        <div class="profile-thumb" id="profileThumb"></div>
+        <button class="profile-btn" data-profile="heavy" title="主模型优先：日常编码与文档直做，仅大日志与跨仓审计交 Ligong">主模型优先</button>
+        <button class="profile-btn active" data-profile="balanced" title="均衡协作：主模型负责方案、小改与验收，重开发与审计交 Ligong">均衡协作</button>
+        <button class="profile-btn" data-profile="eco" title="力工优先：主模型专注决策、定方案与看 Diff，其余重活全交 Ligong">力工优先</button>
+      </div>
+      <div class="policy-desc" id="policyDesc">主模型负责方案、小改与验收，重开发与审计交 Ligong</div>
     </div>
 
     <!-- 2. Active Worker Queue + Inline Stream Drawer -->
@@ -516,10 +569,30 @@ function buildStudioHtml(nonce) {
   }
 
   const PROFILE_META = {
-    off:      { badge: '已暂停', sub: '主模型直连 · 暂停自动委派', dot: 'muted' },
-    heavy:    { badge: '仅重活', sub: '常规直做 · 仅隔离重探索与并行', dot: 'sky' },
-    balanced: { badge: '均衡',   sub: '架构验收留大脑 · 探索施工外包', dot: '' },
-    eco:      { badge: '省大脑', sub: '纯指挥官 · 编码与长文档全外包', dot: 'amber' },
+    off: {
+      badge: '主模型直连',
+      desc: '自动委派已暂停，全部任务由主模型处理（点击上方档位随时恢复）',
+      brainPct: 100,
+      idx: 1,
+    },
+    heavy: {
+      badge: '预计省 ~45% 主额度',
+      desc: '日常开发与文档由主模型直做，大日志与跨仓审计交 Ligong',
+      brainPct: 55,
+      idx: 0,
+    },
+    balanced: {
+      badge: '预计省 ~60% 主额度',
+      desc: '主模型负责方案、小改与验收，重开发与审计交 Ligong',
+      brainPct: 40,
+      idx: 1,
+    },
+    eco: {
+      badge: '预计省 ~80% 主额度',
+      desc: '主模型专注决策、定方案与看 Diff，重读写与长文档全交 Ligong',
+      brainPct: 20,
+      idx: 2,
+    },
   };
 
   document.getElementById('toggleBtn').addEventListener('click', () => {
@@ -536,14 +609,9 @@ function buildStudioHtml(nonce) {
     if (!btn) return;
     const target = btn.getAttribute('data-profile');
     if (currentSnap) {
-      if (target === 'off') {
-        currentSnap.enabled = false;
-        currentSnap.effectiveProfile = 'off';
-      } else {
-        currentSnap.enabled = true;
-        currentSnap.profile = target;
-        currentSnap.effectiveProfile = target;
-      }
+      currentSnap.enabled = true;
+      currentSnap.profile = target;
+      currentSnap.effectiveProfile = target;
       renderHeaderAndQueue(currentSnap);
     }
     vscode.postMessage({ type: 'setProfile', profile: target });
@@ -674,20 +742,43 @@ function buildStudioHtml(nonce) {
 
   function renderHeaderAndQueue(snap) {
     const enabled = Boolean(snap.enabled);
-    const effProfile = snap.effectiveProfile || (enabled ? (snap.profile || 'balanced') : 'off');
+    const savedProfile = snap.profile || 'balanced';
+    const effProfile = snap.effectiveProfile || (enabled ? savedProfile : 'off');
     const meta = PROFILE_META[effProfile] || PROFILE_META.balanced;
+    const activeModel = snap.prefs ? snap.prefs.activeModel : 'Auto';
+    const activeEff = snap.prefs ? snap.prefs.activeEffort : 'auto';
+
     document.getElementById('logoBox').classList.toggle('off', !enabled);
-    document.getElementById('modeSubtitle').textContent = meta.sub;
+    document.getElementById('modeSubtitle').textContent = enabled
+      ? (activeModel + ' · ' + activeEff)
+      : '自动委派已暂停';
 
     const btn = document.getElementById('toggleBtn');
     const dot = document.getElementById('toggleDot');
     btn.classList.toggle('off', !enabled);
-    dot.className = meta.dot ? ('status-dot ' + meta.dot) : 'status-dot';
-    document.getElementById('toggleText').textContent = meta.badge;
+    dot.className = enabled ? 'status-dot' : 'status-dot muted';
+    document.getElementById('toggleText').textContent = enabled ? '已开启' : '已暂停';
+
+    const badgeEl = document.getElementById('policyBadge');
+    badgeEl.textContent = meta.badge;
+    badgeEl.className = 'policy-badge' + (effProfile !== 'balanced' ? (' ' + effProfile) : '');
+
+    const track = document.getElementById('balanceTrack');
+    track.className = 'balance-track' + (effProfile !== 'balanced' ? (' ' + effProfile) : '');
+    document.getElementById('balanceBrain').style.width = meta.brainPct + '%';
+    document.getElementById('balanceWorker').style.width = (100 - meta.brainPct) + '%';
+
+    const bar = document.getElementById('profileBar');
+    bar.classList.toggle('paused', !enabled);
+    const thumb = document.getElementById('profileThumb');
+    const thumbIdx = (PROFILE_META[savedProfile] || PROFILE_META.balanced).idx;
+    thumb.style.transform = 'translateX(' + (thumbIdx * 100) + '%)';
+    thumb.className = 'profile-thumb' + (enabled ? (savedProfile !== 'balanced' ? (' ' + savedProfile) : '') : ' off');
 
     document.querySelectorAll('#profileBar .profile-btn').forEach((b) => {
-      b.classList.toggle('active', b.getAttribute('data-profile') === effProfile);
+      b.classList.toggle('active', enabled && b.getAttribute('data-profile') === effProfile);
     });
+    document.getElementById('policyDesc').textContent = meta.desc;
 
     const qMeta = document.getElementById('queueMeta');
     const container = document.getElementById('activeContainer');
@@ -696,8 +787,6 @@ function buildStudioHtml(nonce) {
     if (active.length === 0) {
       qMeta.className = 'sec-meta';
       qMeta.textContent = '0 运行中';
-      const activeModel = snap.prefs ? snap.prefs.activeModel : 'Auto';
-      const activeEff = snap.prefs ? snap.prefs.activeEffort : 'auto';
       container.innerHTML = \`
         <div class="idle-bar">
           <span>当前空闲</span>

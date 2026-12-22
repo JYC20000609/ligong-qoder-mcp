@@ -128,10 +128,10 @@ function cleanActivity(raw) {
 }
 
 const DELEGATION_PROFILES = [
-  { id: "off", label: "暂停", desc: "主模型直连" },
-  { id: "heavy", label: "仅重活", desc: "常规大脑直做 · 仅隔离重探索与并行" },
-  { id: "balanced", label: "均衡", desc: "架构与验收留大脑 · 探索与施工外包" },
-  { id: "eco", label: "省大脑", desc: "纯指挥官 · 编码探索与长文档全外包" },
+  { id: "heavy", label: "主模型优先", desc: "日常开发直做 · 仅大日志与跨仓审计交 Ligong（预计省 ~45%）" },
+  { id: "balanced", label: "均衡协作", desc: "方案、小改与验收留主模型 · 重开发与审计交 Ligong（预计省 ~60%）" },
+  { id: "eco", label: "力工优先", desc: "主模型专注决策与看 Diff · 重读写与长文档全交 Ligong（预计省 ~80%）" },
+  { id: "off", label: "已暂停", desc: "暂停自动委派 · 全部任务由主模型直连处理" },
 ];
 const VALID_ACTIVE_PROFILES = new Set(["heavy", "balanced", "eco"]);
 
@@ -743,7 +743,7 @@ function formatStatusBarPresentation(snapshot, showToday = true) {
   }
 
   const effProfile = snapshot.effectiveProfile || "balanced";
-  const profileBadge = effProfile === "eco" ? "省流" : effProfile === "heavy" ? "仅重活" : "";
+  const profileBadge = effProfile === "eco" ? "力工优先" : effProfile === "heavy" ? "主优先" : "";
 
   if (showToday && snapshot.todayStats.tasks > 0 && snapshot.todayStats.contextTokens >= 1000) {
     const mid = profileBadge ? `${profileBadge} · ` : "";

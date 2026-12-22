@@ -339,16 +339,16 @@ ligong stats --stats-file /path/to/stats.jsonl
 | **Claude Code** | `ligong setup claude` | `~/.claude/CLAUDE.md` | — |
 | **VS Code / Cursor 工坊面板** | `ligong setup vscode` | 零依赖打包并安装 `vscode-ligong` 状态栏胶囊与微缩工坊侧边栏（直切模型/推理强度、内嵌实时思考流、各模型账单详单、零终端弹窗） | 悬停 / 点击胶囊直达 |
 
-### 全局开关、委派强度档位与默认模型切换
+### 全局开关、分工策略与默认模型切换
 
-根据主模型剩余额度，可通过 CLI 或 VS Code 控制台顶部 4 格分段条（`暂停 | 仅重活 | 均衡 | 省大脑`）随时按**职责角色边界**调整委派强度（不硬编码文件数，一键同步更新所有大脑规则与运行时 Hook）：
+根据主模型剩余额度，可通过 CLI 或 VS Code 控制台顶部开关 + 3 档分工滑块（`主模型优先 | 均衡协作 | 力工优先`）随时按**职责角色边界**调整分工比例（一键同步更新所有大脑规则与运行时 Hook）：
 
-| 档位 | 命令 | 职责分工（下放给 Ligong vs 留给大脑） |
+| 档位 | 命令 | 职责分工（主模型 vs Ligong） |
 | :--- | :--- | :--- |
-| **`off`（暂停）** | `ligong off` | 100% 大脑直做，停用自动委派与运行时 Hook |
-| **`heavy`（仅重活）** | `ligong mode heavy` | 常规编码/修 Bug/文档留给大脑；仅隔离高噪声探索（大日志/DB、跨仓盘点）与并行扇出 |
-| **`balanced`（均衡 · 默认）** | `ligong mode balanced` | 架构决策、轻量小改、Diff 验收与交互式外部操作留大脑；探索审计与方案拍板后的施工/测试交给 Ligong |
-| **`eco`（省大脑）** | `ligong mode eco` | 纯指挥官模式：探索、数据预处理、编码/测试与长文档编写全部外包，大脑只做拍板与看摘要/Diff |
+| **已暂停** | `ligong off` | 100% 主模型直连，停用自动委派与运行时 Hook |
+| **主模型优先（`heavy`）** | `ligong mode heavy` | 日常开发与文档由主模型直做，大日志与跨仓审计交 Ligong（预计省 ~45%） |
+| **均衡协作（`balanced` · 默认）** | `ligong mode balanced` | 主模型负责方案、小改与验收，重开发与审计交 Ligong（预计省 ~60%） |
+| **力工优先（`eco`）** | `ligong mode eco` | 主模型专注决策、定方案与看 Diff，重读写与长文档全交 Ligong（预计省 ~80%） |
 
 ```bash
 ligong mode eco                   # 🔋 切到纯指挥官模式（最大化省大脑配额）

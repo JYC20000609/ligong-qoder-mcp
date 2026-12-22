@@ -77,9 +77,9 @@ function cmdUri(command, argObj) {
 // Clean Codicon hover card — zero emojis, zero chunibyo copy, zero flicker
 const PROFILE_LABELS = {
   off: "已暂停 (主模型直连)",
-  heavy: "仅重活 (上下文隔离)",
-  balanced: "均衡 (架构/施工分离)",
-  eco: "省大脑 (纯指挥官)",
+  heavy: "主模型优先",
+  balanced: "均衡协作",
+  eco: "力工优先",
 };
 
 function buildHoverMarkdown(snapshot) {
@@ -89,17 +89,20 @@ function buildHoverMarkdown(snapshot) {
 
   const effProfile = snapshot.effectiveProfile || (snapshot.enabled ? (snapshot.profile || "balanced") : "off");
   const modeBadge = snapshot.enabled
-    ? `$(pass-filled) **${PROFILE_LABELS[effProfile] || "均衡"}**`
+    ? `$(pass-filled) **${PROFILE_LABELS[effProfile] || "均衡协作"}**`
     : "$(circle-slash) **已暂停 (主模型直连)**";
-  const profileLinks = ["off", "heavy", "balanced", "eco"]
+  const toggleAction = snapshot.enabled
+    ? `[暂停](${cmdUri("ligong.turnOff")})`
+    : `[恢复](${cmdUri("ligong.turnOn")})`;
+  const profileLinks = ["heavy", "balanced", "eco"]
     .map((p) => {
-      const label = p === "off" ? "暂停" : p === "heavy" ? "仅重活" : p === "balanced" ? "均衡" : "省大脑";
+      const label = PROFILE_LABELS[p];
       return p === effProfile ? `**${label}**` : `[${label}](${cmdUri("ligong.setProfile", p)})`;
     })
     .join(" · ");
 
-  md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);
-  md.appendMarkdown(`$(sliders) 档位：${profileLinks}\n\n`);
+  md.appendMarkdown(`**$(zap) Ligong** &nbsp;·&nbsp; ${modeBadge} &nbsp;·&nbsp; ${toggleAction} &nbsp;·&nbsp; [控制台](${cmdUri("ligong.openStudio")})\n\n`);
+  md.appendMarkdown(`$(sliders) 分工：${profileLinks}\n\n`);
 
   if (snapshot.todayStats.tasks > 0 || snapshot.allTimeStats.tasks > 0) {
     md.appendMarkdown(
