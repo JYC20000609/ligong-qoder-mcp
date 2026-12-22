@@ -39,67 +39,65 @@ ANTIGRAVITY_PLUGIN_NAME = "ligong-orchestrator"
 _PROFILE_SPECS: dict[str, dict[str, str]] = {
     "heavy": {
         "title": "Context-Isolation Mode (`heavy`)",
-        "bias": "Single-Loop First, Isolate Heavy/Parallel Work",
+        "bias": "Single-Loop First, Isolate High-Noise & Parallel Work",
         "gate_antigravity": (
-            "  1. **Keep on Brain (default)**: routine feature coding, bug fixes, refactors, documentation, planning, architecture trade-offs, diff review, and interactive/live external operations (browser automation, remote SSH/cluster ops, authenticated external APIs/MCPs).\n"
-            "  2. **Context Isolation & Parallel Fan-Out (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: high-noise throwaway exploration that would bloat Brain context — large log/database/metric analysis, wide cross-repo or cross-module audits, and independent parallel workstreams (`--output-dir <empty_dir>` for persistent reports).\n"
-            "  3. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code exploration or analysis — route disposable subagent work to `ligong` (non-coding `browser` / `image-generator` subagents stay allowed)."
+            "  1. **Brain (default)**: routine coding, refactors, docs, design trade-offs, diff review, and interactive or host-only external operations.\n"
+            "  2. **Isolate & Fan-Out (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: high-noise exploration that would bloat Brain context (large logs/datasets, wide codebase audits) and independent parallel workstreams (`--output-dir <empty_dir>` for persistent reports).\n"
+            "  3. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code/data work — route disposable subagent work to `ligong` (non-coding `browser` / `image-generator` subagents stay allowed)."
         ),
         "gate_codex": (
-            "  1. **Keep on Brain (default)**: routine feature coding, bug fixes, refactors, documentation, planning, architecture trade-offs, diff review, and interactive/live external operations (remote SSH/cluster ops, authenticated external APIs/MCPs).\n"
-            "  2. **Context Isolation & Parallel Fan-Out (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: high-noise throwaway exploration that would bloat Brain context — large log/database/metric analysis, wide cross-repo or cross-module audits, and independent parallel workstreams (`--output-dir <empty_dir>` for persistent reports).\n"
-            "  3. **No Built-in Subagents**: NEVER spawn Codex built-in subagents for code exploration or analysis — route disposable subagent work to `ligong`."
+            "  1. **Brain (default)**: routine coding, refactors, docs, design trade-offs, diff review, and interactive or host-only external operations.\n"
+            "  2. **Isolate & Fan-Out (`MUST` delegate via `ligong run --read-only` / `ligong batch`)**: high-noise exploration that would bloat Brain context (large logs/datasets, wide codebase audits) and independent parallel workstreams (`--output-dir <empty_dir>` for persistent reports).\n"
+            "  3. **No Built-in Subagents**: NEVER spawn Codex built-in subagents for code/data work — route disposable subagent work to `ligong`."
         ),
         "gate_claude": (
-            "Keep routine coding, refactors, docs, planning, architecture trade-offs, and interactive/live external operations (remote/browser/authenticated APIs) on Brain. "
-            "**MUST delegate** high-noise context-isolation work (`--read-only`: large log/DB/metric analysis, wide cross-repo/module audits) and independent parallel fan-out tasks (`ligong batch`) to `ligong` CLI."
+            "Keep routine coding, refactors, docs, design trade-offs, diff review, and interactive/host-only external operations on Brain. "
+            "**MUST delegate** high-noise context-isolation work (`--read-only`: large logs/datasets, wide audits) and independent parallel fan-out (`ligong batch`) to `ligong` CLI."
         ),
-        "skill_desc": "Context-isolation Architect/Worker orchestration via `ligong` CLI (`heavy` profile) — keep routine coding on Brain and delegate high-noise logs/audits and parallel fan-out to local workers.",
-        "skill_intro": "Operate in **Context-Isolation Mode (`heavy`)** backed by isolated **`ligong` Workers**. Keep routine coding and decisions in the main Brain loop; offload high-noise throwaway exploration and parallelizable batch work so your primary context stays clean.",
+        "skill_desc": "Context-isolation orchestration via `ligong` CLI (`heavy` profile) — keep routine coding on Brain and isolate high-noise exploration or parallel fan-out in local workers.",
+        "skill_intro": "Operate in **Context-Isolation Mode (`heavy`)** backed by isolated **`ligong` Workers**. Keep routine coding and decisions in the main Brain loop; offload high-noise exploration and parallelizable batch work so primary context stays clean.",
     },
     "balanced": {
         "title": "Architect/Editor Mode (`balanced`)",
-        "bias": "DELEGATE Execution & Exploration — Phase 0 Intent Gate",
+        "bias": "Decision & Review on Brain, Exploration & Execution on Worker",
         "gate_antigravity": (
-            "  1. **Architect & Interactive (keep on Brain)**: quick inline tweaks, short lookups, requirement clarification, architecture/design trade-offs, `git diff` acceptance review, and interactive/live external operations (browser automation, remote SSH/cluster ops, authenticated external APIs/MCPs).\n"
-            "  2. **Exploration & Isolation (`MUST` delegate via `ligong run --read-only` / `ligong batch --read-only`)**: cross-module or cross-repo audits, deep code/PR/config reviews, and large log/database/metric analysis (`--output-dir <empty_dir>` for persistent reports).\n"
-            "  3. **Post-Design Execution (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate substantial implementation, refactoring, test/CI/lint fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) — even if Brain already inspected files while planning.\n"
-            "  4. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code exploration, analysis, or implementation — always route to `ligong` (non-coding `browser` / `image-generator` subagents stay allowed)."
+            "  1. **Architect & Interactive (Brain)**: requirement clarification, architecture/design decisions, quick inline tweaks, `git diff` acceptance review, and interactive or host-only external operations.\n"
+            "  2. **Exploration & Isolation (`MUST` delegate via `ligong run --read-only` / `ligong batch --read-only`)**: wide codebase/PR audits, deep reviews, and large log/data analysis (`--output-dir <empty_dir>` for persistent reports).\n"
+            "  3. **Post-Design Execution (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate substantial implementation, refactoring, test/CI fix loops, and full report/doc drafting (`--no-worktree` for non-git dirs) — even if Brain already inspected files while planning.\n"
+            "  4. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code/data work — always route to `ligong` (non-coding `browser` / `image-generator` subagents stay allowed)."
         ),
         "gate_codex": (
-            "  1. **Architect & Interactive (keep on Brain)**: quick inline tweaks, short lookups, requirement clarification, architecture/design trade-offs, `git diff` acceptance review, and interactive/live external operations (remote SSH/cluster ops, authenticated external APIs/MCPs).\n"
-            "  2. **Exploration & Isolation (`MUST` delegate via `ligong run --read-only` / `ligong batch --read-only`)**: cross-module or cross-repo audits, deep code/PR/config reviews, and large log/database/metric analysis (`--output-dir <empty_dir>` for persistent reports).\n"
-            "  3. **Post-Design Execution (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate substantial implementation, refactoring, test/CI/lint fix loops, verification scripts, and full report/doc drafting (`--no-worktree` for non-git dirs) using default `qoder` backend (never `--backend codex` unless explicitly requested) — even if Brain already inspected files while planning.\n"
-            "  4. **No Built-in Subagents**: NEVER spawn Codex built-in subagents for code exploration, analysis, or implementation — always route to `ligong`."
+            "  1. **Architect & Interactive (Brain)**: requirement clarification, architecture/design decisions, quick inline tweaks, `git diff` acceptance review, and interactive or host-only external operations.\n"
+            "  2. **Exploration & Isolation (`MUST` delegate via `ligong run --read-only` / `ligong batch --read-only`)**: wide codebase/PR audits, deep reviews, and large log/data analysis (`--output-dir <empty_dir>` for persistent reports).\n"
+            "  3. **Post-Design Execution (`MUST` delegate via `ligong run` / `ligong batch`)**: once spec & acceptance checks are clear, delegate substantial implementation, refactoring, test/CI fix loops, and full report/doc drafting (`--no-worktree` for non-git dirs, default `qoder` backend) — even if Brain already inspected files while planning.\n"
+            "  4. **No Built-in Subagents**: NEVER spawn Codex built-in subagents for code/data work — always route to `ligong`."
         ),
         "gate_claude": (
-            "Keep quick inline tweaks, short lookups, requirement clarification, architecture trade-offs, diff review, and interactive/live external ops (remote/browser/authenticated APIs) on Brain. "
-            "**MUST delegate** Exploration/Isolation (`--read-only`: cross-repo/module audits, code/PR/config reviews, large log/DB/metric analysis) and clear Post-Design Execution (`ligong run` / `ligong batch`: implementation, refactoring, test/CI fix loops, scripts, full report/doc drafting; `--no-worktree` for non-git dirs) to `ligong` CLI."
+            "Keep design decisions, quick inline tweaks, `git diff` acceptance review, and interactive/host-only external operations on Brain. "
+            "**MUST delegate** Exploration/Isolation (`--read-only`: wide audits, reviews, large log/data analysis) and Post-Design Execution (`ligong run` / `ligong batch`: implementation, refactoring, test/CI loops, report/doc drafting; `--no-worktree` for non-git dirs) to `ligong` CLI."
         ),
-        "skill_desc": "Architect/Editor orchestration via `ligong` CLI (`balanced` profile) — Phase 0 routing of Exploration/Isolation and Post-Design Execution to local workers.",
-        "skill_intro": "Operate as a **Tech-Lead Orchestrator (Brain)** in **Architect/Editor Mode (`balanced`)** backed by isolated **`ligong` Workers**. Reserve Brain tokens for design, judgment, and diff verification while delegating exploration and implementation.",
+        "skill_desc": "Architect/Editor orchestration via `ligong` CLI (`balanced` profile) — keep decisions and diff review on Brain, delegate exploration and post-design execution to local workers.",
+        "skill_intro": "Operate in **Architect/Editor Mode (`balanced`)** backed by isolated **`ligong` Workers**. Keep design, judgment, and diff verification on Brain while delegating exploration and post-design execution.",
     },
     "eco": {
         "title": "Minimal-Brain Orchestrator (`eco`)",
-        "bias": "MAXIMUM OFFLOAD — Pure Orchestrator Phase 0 Intent Gate",
+        "bias": "Pure Orchestrator — Offload Heavy Read/Write Work to Preserve Brain Context",
         "gate_antigravity": (
-            "  1. **Pure Orchestrator (keep ONLY these on Brain)**: requirement clarification, architecture/design decisions, concise spec writing, `git diff` / summary acceptance review, trivial 1–2 line fixes, and interactive/live external operations (browser automation, remote SSH/cluster ops, authenticated external APIs/MCPs).\n"
-            "  2. **Exploration, Data & Isolation (`MUST` delegate via `ligong run --read-only` / `ligong batch --read-only`)**: all multi-location codebase discovery, reviews, raw artifact unpacking/preprocessing, and log/database/metric analysis — instruct workers to return concise structured summaries and **NEVER pull full raw files or verbose reports back into Brain context**.\n"
-            "  3. **All Coding, Tests & Documentation (`MUST` delegate via `ligong run` / `ligong batch`)**: delegate all non-trivial code edits, refactors, test/CI/lint fix loops, verification scripts, AND all long-form documentation/RFC/report/changelog authoring (`--no-worktree` for non-git dirs) — Brain must not author long docs or read large files inline.\n"
-            "  4. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code exploration, analysis, or implementation — always route to `ligong` (non-coding `browser` / `image-generator` subagents stay allowed)."
+            "  1. **Pure Orchestrator (Brain ONLY)**: requirement clarification, design decisions, concise spec writing, `git diff` / summary acceptance review, tiny inline edits, and interactive or host-only external operations.\n"
+            "  2. **Offload Read/Write Work (`MUST` delegate via `ligong run` / `ligong batch`)**: delegate exploration, reviews, heavy local data/log processing (`--read-only`), coding, test/CI loops, and long-form document/report authoring (`--no-worktree` for non-git dirs); request concise structured summaries and avoid pulling bulky raw files into Brain context.\n"
+            "  3. **No Built-in Subagents**: NEVER spawn `invoke_subagent` (`research` / `self`) for code/data work — always route to `ligong` (non-coding `browser` / `image-generator` subagents stay allowed)."
         ),
         "gate_codex": (
-            "  1. **Pure Orchestrator (keep ONLY these on Brain)**: requirement clarification, architecture/design decisions, concise spec writing, `git diff` / summary acceptance review, trivial 1–2 line fixes, and interactive/live external operations (remote SSH/cluster ops, authenticated external APIs/MCPs).\n"
-            "  2. **Exploration, Data & Isolation (`MUST` delegate via `ligong run --read-only` / `ligong batch --read-only`)**: all multi-location codebase discovery, reviews, raw artifact unpacking/preprocessing, and log/database/metric analysis — instruct workers to return concise structured summaries and **NEVER pull full raw files or verbose reports back into Brain context**.\n"
-            "  3. **All Coding, Tests & Documentation (`MUST` delegate via `ligong run` / `ligong batch`)**: delegate all non-trivial code edits, refactors, test/CI/lint fix loops, verification scripts, AND all long-form documentation/RFC/report/changelog authoring (`--no-worktree` for non-git dirs, default `qoder` backend) — Brain must not author long docs or read large files inline.\n"
-            "  4. **No Built-in Subagents**: NEVER spawn Codex built-in subagents for code exploration, analysis, or implementation — always route to `ligong`."
+            "  1. **Pure Orchestrator (Brain ONLY)**: requirement clarification, design decisions, concise spec writing, `git diff` / summary acceptance review, tiny inline edits, and interactive or host-only external operations.\n"
+            "  2. **Offload Read/Write Work (`MUST` delegate via `ligong run` / `ligong batch`)**: delegate exploration, reviews, heavy local data/log processing (`--read-only`), coding, test/CI loops, and long-form document/report authoring (`--no-worktree` for non-git dirs, default `qoder` backend); request concise structured summaries and avoid pulling bulky raw files into Brain context.\n"
+            "  3. **No Built-in Subagents**: NEVER spawn Codex built-in subagents for code/data work — always route to `ligong`."
         ),
         "gate_claude": (
-            "Operate as a **Pure Orchestrator (`eco`)**: keep ONLY design decisions, concise spec writing, diff/summary acceptance, trivial 1–2 line edits, and interactive/live external ops (remote/browser/authenticated APIs) on Brain. "
-            "**MUST delegate** all codebase discovery, raw data/artifact preprocessing, reviews, coding/refactoring, test/CI loops, and long-form doc/report authoring to `ligong` CLI; inspect concise diffs/summaries rather than reading full large files into Brain context."
+            "Operate as a **Pure Orchestrator (`eco`)**: keep ONLY design decisions, concise spec writing, diff/summary acceptance, tiny inline edits, and interactive/host-only external operations on Brain. "
+            "**MUST delegate** exploration, reviews, heavy local data/log processing, coding, test/CI loops, and long-form doc/report authoring to `ligong` CLI, reviewing concise diffs/summaries instead of bulky raw files."
         ),
-        "skill_desc": "Minimal-Brain Hub-and-Spoke orchestration via `ligong` CLI (`eco` profile) — offload exploration, coding, testing, and documentation authoring to maximize primary quota savings.",
-        "skill_intro": "Operate as a **Pure Orchestrator (`eco`)** backed by isolated **`ligong` Workers**. Keep Brain context minimal: offload exploration, preprocessing, coding, testing, and long-form documentation authoring, and review only concise summaries and `git_diff`.",
+        "skill_desc": "Minimal-Brain orchestration via `ligong` CLI (`eco` profile) — keep Brain strictly on decisions, specs, and summary/diff review while offloading heavy read/write work.",
+        "skill_intro": "Operate as a **Pure Orchestrator (`eco`)** backed by isolated **`ligong` Workers**. Keep Brain context minimal: offload heavy read/write work (exploration, local data processing, coding, testing, and long-form docs) and review concise summaries and `git_diff`.",
     },
 }
 
@@ -127,7 +125,7 @@ def render_antigravity_rule(profile: str = DEFAULT_DELEGATION_PROFILE) -> str:
     spec = _PROFILE_SPECS[prof]
     return (
         f"## Ligong (`ligong` CLI) — {spec['title']}\n\n"
-        f"- **Policy ({prof}): {spec['bias']}** (classify every request BEFORE calling tools):\n"
+        f"- **Phase 0 Intent Gate (`{prof}` — {spec['bias']})** (classify every request BEFORE calling tools):\n"
         f"{spec['gate_antigravity']}\n"
         "- **Speed & Sharding Rules (CRITICAL — avoid slow serial runs)**:\n"
         "  1. **Mandatory `ligong batch` Sharding**: whenever work naturally splits into multiple independent repos, modules, or review/analysis angles, **NEVER** stuff everything into one serial `ligong run` — split into **2–4 balanced shards** and run ONE `ligong batch --cwd <dir> --tasks-file <file> --concurrency 4`.\n"
@@ -177,7 +175,7 @@ def render_codex_rule(profile: str = DEFAULT_DELEGATION_PROFILE) -> str:
     spec = _PROFILE_SPECS[prof]
     return (
         f"## Ligong (`ligong` CLI) — {spec['title']}\n\n"
-        f"- **Policy ({prof}): {spec['bias']}** (classify every request BEFORE calling tools):\n"
+        f"- **Phase 0 Intent Gate (`{prof}` — {spec['bias']})** (classify every request BEFORE calling tools):\n"
         f"{spec['gate_codex']}\n"
         "- **Speed & Sharding Rules (CRITICAL)**:\n"
         "  1. **Mandatory `ligong batch` Sharding**: whenever work splits into multiple independent repos, modules, or review/analysis angles, split into **2–4 balanced shards** and run ONE `ligong batch --cwd <dir> --tasks-file <file> --concurrency 4` instead of one slow serial `ligong run`.\n"

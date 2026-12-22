@@ -345,14 +345,14 @@ class TestSetupBrain(unittest.TestCase):
             self.assertEqual(r_heavy["effective_profile"], "heavy")
             g_heavy = (home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
             self.assertIn("Context-Isolation Mode (`heavy`)", g_heavy)
-            self.assertIn("Keep on Brain (default)", g_heavy)
+            self.assertIn("Brain (default)", g_heavy)
 
             # Switch to eco (Minimal-Brain Orchestrator)
             r_eco = set_global_mode(True, profile="eco", home_dir=home, env=env)
             self.assertEqual(r_eco["profile"], "eco")
             g_eco = (home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
             self.assertIn("Minimal-Brain Orchestrator (`eco`)", g_eco)
-            self.assertIn("NEVER pull full raw files", g_eco)
+            self.assertIn("Pure Orchestrator (Brain ONLY)", g_eco)
             self.assertIn(
                 "Minimal-Brain Orchestrator (`eco`)",
                 (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"),

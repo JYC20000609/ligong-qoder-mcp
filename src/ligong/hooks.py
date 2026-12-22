@@ -468,23 +468,21 @@ def handle_pre_invocation(
             _save_hook_state(state_path, state)
         if profile == "heavy":
             phase0_msg = (
-                "[Ligong Phase-0 Gate · heavy] Context-isolation reminder: keep routine coding/edits on Brain, "
-                "but offload high-noise throwaway exploration (large logs/DBs, cross-repo audits) and parallel fan-out "
-                "via `ligong run --read-only` or `ligong batch --concurrency 4` so Brain context stays clean."
+                "[Ligong Phase-0 Gate · heavy] Context-isolation mode: keep routine coding/edits on Brain, "
+                "and offload high-noise exploration (large logs/datasets, wide audits) or parallel fan-out "
+                "via `ligong run --read-only` or `ligong batch --concurrency 4`."
             )
         elif profile == "eco":
             phase0_msg = (
-                "[Ligong Phase-0 Gate · eco] Pure-Orchestrator reminder: keep ONLY design decisions, concise spec writing, "
-                "`git diff`/summary acceptance, trivial 1-2 line fixes, and interactive external ops on Brain; "
-                "delegate exploration, data preprocessing, coding/tests, and long-form doc/report authoring via `ligong run` / `ligong batch` "
-                "(do not pull full large files or verbose reports back into Brain context)."
+                "[Ligong Phase-0 Gate · eco] Pure-Orchestrator mode: keep Brain focused on decisions, specs, "
+                "`git diff`/summary review, and interactive/host-only external ops; offload heavy read/write work "
+                "(exploration, local data processing, coding, tests, long-form docs) via `ligong run` / `ligong batch`."
             )
         else:
             phase0_msg = (
-                "[Ligong Phase-0 Gate · balanced] Architect/Editor reminder — classify before acting: "
-                "keep quick inline tweaks, design trade-offs, diff review, and interactive external ops on Brain; "
-                "delegate exploration/isolation (cross-repo audits, reviews, large log/DB analysis via `--read-only`) "
-                "and post-design implementation/testing/doc drafting via `ligong run` or `ligong batch --concurrency 4`."
+                "[Ligong Phase-0 Gate · balanced] Architect/Editor mode: keep decisions, quick tweaks, diff review, "
+                "and interactive/host-only external ops on Brain; delegate wide exploration (`--read-only`) and "
+                "post-design execution via `ligong run` or `ligong batch --concurrency 4`."
             )
         return {
             "injectSteps": [{"systemMessage": {"systemMessage": phase0_msg}}],
