@@ -557,6 +557,23 @@ class TestOffloadSummary(unittest.TestCase):
                 rec_empty = TaskRecord("q-empty", "hi", "/r", "/r", status="completed")
                 self.assertNotIn("offload_hint", rec_empty.to_full_dict()["usage"])
 
+                # Batch subtask reports `子任务分担 ~...` + custom `label` instead of whole-turn `本轮省 %`
+                batch_sub = TaskRecord(
+                    "q-bsub",
+                    "implement shard",
+                    "/r",
+                    "/r",
+                    status="completed",
+                    context_usage_ratio=0.20,
+                    is_batch=True,
+                    label="pilot-shard-a",
+                )
+                b_full = batch_sub.to_full_dict()
+                self.assertEqual(b_full["label"], "pilot-shard-a")
+                self.assertEqual(b_full["usage"]["offload_scope"], "batch_subtask")
+                self.assertIn("子任务分担 ~", b_full["usage"]["offload_hint"])
+                self.assertNotIn("本轮省", b_full["usage"]["offload_hint"])
+
 
 if __name__ == "__main__":
     unittest.main()

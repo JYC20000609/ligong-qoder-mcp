@@ -12,6 +12,9 @@ EDIT_REMINDER_THRESHOLD = 3
 EXPLORE_REMINDER_THRESHOLD = 5
 CONTEXT_REFRESH_STEP_THRESHOLD = 40
 COOLDOWN_PLANNER_STEPS = 12
+POST_LIGONG_BADGE_DRIFT_STEPS = 8
+LARGE_CONTEXT_COMPACT_THRESHOLD_TOKENS = 180_000
+COMPACT_HINT_COOLDOWN_STEPS = 30
 
 _PROFILE_HOOK_CONFIG: dict[str, dict[str, int | bool]] = {
     # Context-Isolation (`heavy`): keep routine editing silent; only nudge on prolonged noisy exploration.
@@ -207,6 +210,11 @@ def _read_recent_turn_stats(transcript_path: Path, max_bytes: int = 786_432) -> 
         "explore_calls": 0,
         "ligong_used_in_turn": False,
         "ligong_used_recently": False,
+        "steps_since_last_ligong": 0,
+        "post_ligong_edit_calls": 0,
+        "post_ligong_edited_files": set(),
+        "post_ligong_explore_calls": 0,
+        "latest_context_tokens": 0,
     }
     if not transcript_path.is_file():
         return stats
@@ -248,9 +256,16 @@ def _read_recent_turn_stats(transcript_path: Path, max_bytes: int = 786_432) -> 
             stats["turn_anchor_idx"] = int(step_idx) if isinstance(step_idx, int) else idx
             break
 
-    # Check recent planner steps across turns for context refresh awareness
+    # Check recent planner steps across turns for context refresh awareness & latest context window size
     recent_planner = [o for o in parsed[-30:] if o.get("type") == "PLANNER_RESPONSE"]
     for obj in recent_planner:
+        inp = obj.get("input_tokens")
+        cache = obj.get("cache_read_tokens")
+        ctx = (inp if isinstance(inp, int) and inp > 0 else 0) + (
+            cache if isinstance(cache, int) and cache > 0 else 0
+        )
+        if ctx > 0:
+            stats["latest_context_tokens"] = ctx
         for tc in obj.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
@@ -262,25 +277,45 @@ def _read_recent_turn_stats(transcript_path: Path, max_bytes: int = 786_432) -> 
         if obj.get("type") != "PLANNER_RESPONSE":
             continue
         stats["planner_steps_in_turn"] += 1
+        step_used_ligong = False
+        step_edits = 0
+        step_edit_targets: list[str] = []
+        step_explores = 0
         for tc in obj.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
             if _tool_call_uses_ligong(tc):
                 stats["ligong_used_in_turn"] = True
+                step_used_ligong = True
                 continue
             tname = str(tc.get("name") or tc.get("tool_name") or "").strip().lower()
             args = _parse_tool_args(tc)
             if tname in _EDIT_TOOLS:
                 stats["edit_calls"] += 1
+                step_edits += 1
                 target = str(args.get("Path") or args.get("TargetFile") or "").strip()
                 if target:
                     stats["edited_files"].add(target)
+                    step_edit_targets.append(target)
             elif tname in _READ_EXPLORE_TOOLS:
                 stats["explore_calls"] += 1
+                step_explores += 1
             elif tname == "run_command":
                 cmd = str(args.get("CommandLine") or "").strip()
                 if cmd and not _REMOTE_OR_EXTERNAL_CMD_RE.search(cmd):
                     stats["explore_calls"] += 1
+                    step_explores += 1
+
+        if step_used_ligong:
+            stats["steps_since_last_ligong"] = 0
+            stats["post_ligong_edit_calls"] = 0
+            stats["post_ligong_edited_files"] = set()
+            stats["post_ligong_explore_calls"] = 0
+        elif stats["ligong_used_in_turn"]:
+            stats["steps_since_last_ligong"] += 1
+            stats["post_ligong_edit_calls"] += step_edits
+            stats["post_ligong_edited_files"].update(step_edit_targets)
+            stats["post_ligong_explore_calls"] += step_explores
     return stats
 
 
@@ -442,8 +477,6 @@ def handle_pre_invocation(
     if not isinstance(transcript_raw, str) or not transcript_raw.strip():
         return {}
     t_stats = _read_recent_turn_stats(Path(transcript_raw))
-    if t_stats["ligong_used_in_turn"]:
-        return {}
 
     profile = get_active_delegation_profile(home_dir=home_dir, env=env)
     cfg = _PROFILE_HOOK_CONFIG[profile]
@@ -455,39 +488,122 @@ def handle_pre_invocation(
     state = _load_hook_state(state_path) if state_path else {}
     turn_anchor = t_stats["turn_anchor_idx"]
     planner_steps = t_stats["planner_steps_in_turn"]
+    total_steps = t_stats["total_steps"]
+    latest_ctx = int(t_stats["latest_context_tokens"] or 0)
 
-    # Case 1: Long-session start-of-turn Phase 0 refresh (debounced once per user turn).
+    # Build optional debounced `/compact` hint when session context exceeds 180k tokens
+    # (prevents silent 200k-255k full-window cache-miss refills on long multi-phase threads).
+    compact_tip = ""
+    last_compact_step = int(state.get("last_compact_hint_step") or -999)
     if (
         inv_num == 0
-        and t_stats["total_steps"] >= int(cfg["phase0_step_threshold"])
-        and not t_stats["ligong_used_recently"]
-        and state.get("last_phase0_turn") != turn_anchor
+        and latest_ctx >= LARGE_CONTEXT_COMPACT_THRESHOLD_TOKENS
+        and (total_steps - last_compact_step) >= COMPACT_HINT_COOLDOWN_STEPS
     ):
-        if state_path:
-            state["last_phase0_turn"] = turn_anchor
-            _save_hook_state(state_path, state)
-        if profile == "heavy":
-            phase0_msg = (
-                "[Ligong Phase-0 Gate · heavy] Context-isolation mode: keep routine coding/edits on Brain, "
-                "and offload high-noise exploration (large logs/datasets, wide audits) or parallel fan-out "
-                "via `ligong run --read-only` or `ligong batch --concurrency 4`."
-            )
-        elif profile == "eco":
-            phase0_msg = (
-                "[Ligong Phase-0 Gate · eco] Pure-Orchestrator mode: keep Brain focused on decisions, specs, "
-                "`git diff`/summary review, and interactive/host-only external ops; offload heavy read/write work "
-                "(exploration, local data processing, coding, tests, long-form docs) via `ligong run` / `ligong batch`."
-            )
-        else:
-            phase0_msg = (
-                "[Ligong Phase-0 Gate · balanced] Architect/Editor mode: keep decisions, quick tweaks, diff review, "
-                "and interactive/host-only external ops on Brain; delegate wide exploration (`--read-only`) and "
-                "post-design execution via `ligong run` or `ligong batch --concurrency 4`."
-            )
-        return {
-            "injectSteps": [{"systemMessage": {"systemMessage": phase0_msg}}],
-            "terminationBehavior": "",
-        }
+        ctx_k = round(latest_ctx / 1000)
+        compact_tip = (
+            f" [Context Quota Tip: active session context has reached ~{ctx_k}k tokens, "
+            "causing costly full-window cache refills on every step or idle pause — "
+            "briefly suggest `/compact` (or starting a fresh chat anchored on the saved doc) at the end of your reply when reaching a clean milestone.]"
+        )
+
+    # Case 0: `ligong` was ALREADY used earlier in this turn, then many post-Ligong steps ran
+    # (e.g. browser/CI verification + doc updates). Remind once not to forget the attribution
+    # footer badge (and in `eco`/`balanced`, hand off any new heavy edits/doc rewrites).
+    if t_stats["ligong_used_in_turn"]:
+        edit_limit = int(cfg["edit_threshold"])
+        explore_limit = int(cfg["explore_threshold"])
+        post_distinct_edits = len(t_stats["post_ligong_edited_files"])
+        post_crossed_edit = bool(cfg["nudge_edits"]) and (
+            t_stats["post_ligong_edit_calls"] >= edit_limit or post_distinct_edits >= edit_limit
+        )
+        post_crossed_explore = t_stats["post_ligong_explore_calls"] >= explore_limit
+
+        if (post_crossed_edit or post_crossed_explore) and (
+            state.get("last_post_drift_turn") != turn_anchor
+        ):
+            if state_path:
+                state["last_post_drift_turn"] = turn_anchor
+                state["last_badge_remind_turn"] = turn_anchor
+                _save_hook_state(state_path, state)
+            return {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": (
+                                f"[Ligong Post-Task Reminder · {profile}] You invoked `ligong` earlier in this turn, "
+                                "then started new direct local edits/exploration on Brain. Delegate substantial follow-up "
+                                "coding or long-form doc updates via `ligong run` as well, and remember to include the "
+                                "`---` + `LIGONG` attribution footer badge (with verbatim `offload_hint` & `[trace](file://...)`) when wrapping up."
+                            )
+                        }
+                    }
+                ],
+                "terminationBehavior": "",
+            }
+
+        if (
+            t_stats["steps_since_last_ligong"] >= POST_LIGONG_BADGE_DRIFT_STEPS
+            and state.get("last_badge_remind_turn") != turn_anchor
+        ):
+            if state_path:
+                state["last_badge_remind_turn"] = turn_anchor
+                _save_hook_state(state_path, state)
+            return {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": (
+                                "[Ligong Footer Reminder] `ligong` ran earlier in this turn before subsequent verification steps — "
+                                "when you write your final reply to the user, remember to end with `---` + the 1-line `LIGONG` badge "
+                                "(model, turns/time, verbatim `offload_hint`, concrete summary, and `[trace](file://<progress_file>)`)."
+                            )
+                        }
+                    }
+                ],
+                "terminationBehavior": "",
+            }
+        return {}
+
+    # Case 1: Long-session start-of-turn Phase 0 refresh (debounced once per user turn).
+    if inv_num == 0 and state.get("last_phase0_turn") != turn_anchor:
+        need_phase0 = (
+            total_steps >= int(cfg["phase0_step_threshold"])
+            and not t_stats["ligong_used_recently"]
+        )
+        if need_phase0 or compact_tip:
+            if state_path:
+                state["last_phase0_turn"] = turn_anchor
+                if compact_tip:
+                    state["last_compact_hint_step"] = total_steps
+                _save_hook_state(state_path, state)
+            if not need_phase0:
+                return {
+                    "injectSteps": [{"systemMessage": {"systemMessage": compact_tip.strip()}}],
+                    "terminationBehavior": "",
+                }
+            if profile == "heavy":
+                phase0_msg = (
+                    "[Ligong Phase-0 Gate · heavy] Context-isolation mode: keep routine coding/edits on Brain, "
+                    "and offload high-noise exploration (large logs/datasets, wide audits) or parallel fan-out "
+                    "via `ligong run --read-only` or `ligong batch --concurrency 4`."
+                )
+            elif profile == "eco":
+                phase0_msg = (
+                    "[Ligong Phase-0 Gate · eco] Pure-Orchestrator mode: keep Brain focused on decisions, specs, "
+                    "`git diff`/summary review, and interactive/host-only external ops; even after running external SSH/browser steps, "
+                    "hand off local repo discovery, coding/tests, and long-form doc updates via `ligong run` / `ligong batch`."
+                )
+            else:
+                phase0_msg = (
+                    "[Ligong Phase-0 Gate · balanced] Architect/Editor mode: keep decisions, localized fixes, docs, diff review, "
+                    "and interactive/host-only external ops on Brain; delegate wide exploration (`--read-only`) and "
+                    "substantial post-design execution via `ligong run` or `ligong batch --concurrency 4`."
+                )
+            return {
+                "injectSteps": [{"systemMessage": {"systemMessage": phase0_msg + compact_tip}}],
+                "terminationBehavior": "",
+            }
 
     # Case 2: Mid-turn drift detector aligned with active profile role boundaries.
     distinct_edits = len(t_stats["edited_files"])
@@ -523,16 +639,17 @@ def handle_pre_invocation(
         )
     elif profile == "eco":
         nudge_body = (
-            f"[Ligong Agent-Usage Reminder · eco] Detected {detail} executed directly on Brain in `eco` mode. "
-            "Hand off remaining exploration, coding, testing, or long-form doc authoring via `ligong run` / `ligong batch` "
-            "(pin coordinates you already found and request a concise summary/diff instead of reading full files into Brain)."
+            f"[Ligong Agent-Usage Reminder · eco] STOP solo local work — detected {detail} on Brain in `eco` (Worker-First) mode. "
+            "Even if this turn also involves SSH/browser/external steps, package all remaining local repo search, worktree edits, "
+            "tests, and long-form doc updates into ONE `ligong run` or `ligong batch` call RIGHT NOW "
+            "(pin coordinates you already found and review only the returned summary/`git_diff`)."
         )
     else:
         nudge_body = (
             f"[Ligong Agent-Usage Reminder · balanced] Detected {detail} executed directly on Brain without `ligong`. "
-            "If remaining work involves implementation, test/lint/CI fix loops, cross-repo auditing, "
-            "or log/data analysis & report generation, hand off the rest via `ligong run` or `ligong batch` now "
-            "(pin exact coordinates into `<spec>`; ignore if finishing a small inline tweak or interactive external op)."
+            "If remaining work involves substantial implementation, test/lint/CI fix loops, wide repo auditing, "
+            "or log/data analysis, hand off the rest via `ligong run` or `ligong batch` now "
+            "(pin exact coordinates into `<spec>`; ignore if finishing a localized fix or interactive external op)."
         )
 
     return {

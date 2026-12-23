@@ -172,19 +172,35 @@ def format_offload_summary(
     *,
     source: str = "reported",
     brain_turn_tokens: int | None = None,
+    is_batch_subtask: bool = False,
 ) -> dict[str, Any]:
     """Build deterministic offload estimate + human-readable badge hint.
 
     When `brain_turn_tokens` is provided (e.g. from the active Antigravity user turn), computes
     the whole-question saving ratio including the Brain's unavoidable post-return ingestion
     (`boundary_tokens`) and final-reply synthesis (`BRAIN_POST_RETURN_OVERHEAD_TOKENS`), labeled
-    `本轮省 ...`. Otherwise computes the single-task compression ratio labeled `单任务省 ...`.
+    `本轮省 ...`. For individual subtasks inside a `ligong batch`, emits `子任务分担 ~XXk tok` so
+    individual shards don't mislead as separate whole-turn percentages while the batch aggregate
+    still reports the combined `本轮省 ~XXk tok (~XX%)`.
     """
     worker_tokens = max(0, int(worker_tokens))
     boundary_tokens = max(0, int(boundary_tokens))
     if worker_tokens < 500:
         return {}
     saved_tokens = max(0, worker_tokens - boundary_tokens)
+
+    if is_batch_subtask and brain_turn_tokens is None:
+        saving_pct = round(saved_tokens / worker_tokens * 100) if worker_tokens > 0 else 0
+        target = saved_tokens if saved_tokens >= 500 else worker_tokens
+        return {
+            "worker_tokens_est": worker_tokens,
+            "boundary_tokens_est": boundary_tokens,
+            "estimated_saved_tokens": saved_tokens,
+            "estimated_saving_pct": saving_pct,
+            "offload_scope": "batch_subtask",
+            "offload_source": source,
+            "offload_hint": f"子任务分担 ~{format_token_short(target)} tok",
+        }
 
     if brain_turn_tokens is not None and brain_turn_tokens > 0:
         brain_turn_full_est = int(brain_turn_tokens) + boundary_tokens + BRAIN_POST_RETURN_OVERHEAD_TOKENS
@@ -232,6 +248,7 @@ def compute_offload_summary(
     diff_tokens: int = 0,
     tool_calls_completed: int = 0,
     brain_turn_tokens: int | None = None,
+    is_batch_subtask: bool = False,
 ) -> dict[str, Any]:
     """Estimate worker-absorbed tokens vs boundary tokens exchanged with the Brain."""
     reported_total = max(0, int(reported_input_tokens)) + max(0, int(reported_output_tokens))
@@ -262,6 +279,7 @@ def compute_offload_summary(
         boundary_tokens,
         source=source,
         brain_turn_tokens=brain_turn_tokens,
+        is_batch_subtask=is_batch_subtask,
     )
 
 

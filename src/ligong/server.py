@@ -572,6 +572,8 @@ async def run_qoder_batch(
         except Exception as exc:  # noqa: BLE001 - surface per-item failure without aborting the batch
             prepared.append({"name": name, "record": None, "error": str(exc)})
             continue
+        record.is_batch = True
+        record.label = name
         prepared.append(
             {
                 "name": name,
@@ -602,6 +604,7 @@ async def run_qoder_batch(
                 timeout_seconds=entry["timeout_seconds"],
                 idle_timeout_seconds=entry["idle_timeout_seconds"],
                 max_diff_chars=entry["max_diff_chars"],
+                label=entry["name"],
             )
 
     for entry in prepared:

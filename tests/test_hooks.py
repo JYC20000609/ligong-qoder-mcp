@@ -399,6 +399,125 @@ class TestHooks(unittest.TestCase):
             self.assertIn("injectSteps", res_heavy)
             self.assertIn("heavy", res_heavy["injectSteps"][0]["systemMessage"]["systemMessage"])
 
+    def test_post_ligong_footer_reminder_drift_and_large_context_compact_tip(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            # 1) Turn ran `ligong batch`, followed by 9 browser verification steps -> triggers 1 footer reminder
+            t_post = root / "post_ligong.jsonl"
+            post_steps = [
+                {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Run pilot PRs"},
+                {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "run_command",
+                            "args": {"CommandLine": "ligong batch --cwd /work --tasks-file t.json"},
+                        }
+                    ],
+                },
+            ]
+            for _ in range(9):
+                post_steps.append(
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "call_mcp_tool", "args": {"ToolName": "browser_tabs"}}],
+                    }
+                )
+            _write_transcript(t_post, post_steps)
+            p_post = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 10,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_post),
+                "artifactDirectoryPath": str(root / "art_post"),
+            }
+            r_badge = dispatch_hook_payload(p_post, home_dir=root, env=env)
+            self.assertIn("injectSteps", r_badge)
+            self.assertIn(
+                "Ligong Footer Reminder",
+                r_badge["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+            # Debounced on subsequent steps in the same turn
+            self.assertEqual(dispatch_hook_payload(p_post, home_dir=root, env=env), {})
+
+            # 2) Post-Ligong new solo file edits in `eco` mode trigger Post-Task Reminder
+            t_post_edit = root / "post_edit.jsonl"
+            _write_transcript(
+                t_post_edit,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Run and update docs"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "run_command", "args": {"CommandLine": 'ligong run --cwd /work "fix"'}}
+                        ],
+                    },
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "/work/docs/a.md"}},
+                            {"name": "edit_file", "args": {"Path": "/work/docs/b.md"}},
+                        ],
+                    },
+                ],
+            )
+            p_post_edit = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 3,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_post_edit),
+                "artifactDirectoryPath": str(root / "art_post_edit"),
+            }
+            r_post_edit = dispatch_hook_payload(p_post_edit, home_dir=root, env=env)
+            self.assertIn("injectSteps", r_post_edit)
+            self.assertIn(
+                "Ligong Post-Task Reminder",
+                r_post_edit["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+
+            # 3) Large session context (>=180k tokens) injects a debounced `/compact` tip at turn start
+            t_huge = root / "huge_ctx.jsonl"
+            _write_transcript(
+                t_huge,
+                [
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "input_tokens": 5000,
+                        "cache_read_tokens": 210_000,
+                        "output_tokens": 400,
+                        "tool_calls": [
+                            {"name": "run_command", "args": {"CommandLine": 'ligong run --cwd /work "ok"'}}
+                        ],
+                    },
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Next phase"},
+                ],
+            )
+            p_huge = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 0,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_huge),
+                "artifactDirectoryPath": str(root / "art_huge"),
+            }
+            r_huge = dispatch_hook_payload(p_huge, home_dir=root, env=env)
+            self.assertIn("injectSteps", r_huge)
+            self.assertIn("/compact", r_huge["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # Cooldown suppresses immediate next turn
+            self.assertEqual(dispatch_hook_payload(p_huge, home_dir=root, env=env), {})
+
     def test_stdio_hook_fast_and_fails_open_on_invalid_json(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "ligong.hooks"],

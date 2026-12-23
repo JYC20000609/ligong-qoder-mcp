@@ -161,6 +161,8 @@ class TaskRecord:
             "idle_seconds": idle_s,
             "error": self.error,
         }
+        if self.label and self.label != self.task_id:
+            summary["label"] = self.label
         if self.output_dir:
             summary["output_dir"] = self.output_dir
         if self.progress_file:
@@ -184,7 +186,12 @@ class TaskRecord:
         if self.tool_calls_completed > 0:
             usage["tool_calls_completed"] = self.tool_calls_completed
         if self.status != "running" and not self._brain_turn_checked:
-            self._brain_turn_tokens = read_antigravity_turn_tokens(since_ts=self.started_at)
+            # For individual subtasks inside a `ligong batch`, whole-turn Brain ratio is computed
+            # once at the batch aggregate level so individual subtasks don't each compare against
+            # the entire Brain turn independently.
+            self._brain_turn_tokens = (
+                None if self.is_batch else read_antigravity_turn_tokens(since_ts=self.started_at)
+            )
             self._brain_turn_checked = True
         offload = compute_offload_summary(
             reported_input_tokens=self.reported_input_tokens,
@@ -195,6 +202,7 @@ class TaskRecord:
             diff_tokens=estimate_tokens(self.git_diff),
             tool_calls_completed=self.tool_calls_completed,
             brain_turn_tokens=self._brain_turn_tokens,
+            is_batch_subtask=self.is_batch,
         )
         if offload:
             usage.update(offload)
