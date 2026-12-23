@@ -397,6 +397,8 @@ ligong model --reset              # 🔄 恢复内置默认模型配置（Auto �
 | `QODER_MCP_WORKTREE_ROOT` | `~/.cache/qoder-mcp/worktrees` | 隔离 worktree 的统一存放根目录 |
 | `LIGONG_IDLE_TIMEOUT` | `300` | 活性看门狗秒数（连续无新事件才判卡死，`0` = 关闭） |
 | `LIGONG_MAX_RUNTIME` | `3600` | 单任务总时长安全上限秒数（`0` = 不限） |
+| `LIGONG_MAX_TURNS` | `240` | 单任务最大轮次安全上限（`--max-turns` 覆盖，`0` = 不限） |
+| `LIGONG_NO_EDIT_TURNS` | `160` | 写任务防空转止损轮次：连续零文件改动达到该轮次自动中止并交回大脑（`--no-edit-turns` 覆盖，`0` = 关闭；`--read-only` 自动跳过） |
 | `LIGONG_RUNS_DIR` | `~/.cache/ligong/runs` | 每次运行的实时进度 `progress.md` / `events.jsonl` / `meta.json` / `result.json` 落盘目录 |
 | `LIGONG_TRACE` | `1` | 设为 `0` 不在进度和事件中保留提示词、工具参数及中间文本。最终结果、文件差异、stderr 和错误仍可能包含敏感内容，分享前请检查。 |
 | `LIGONG_QUIET` | `0` | 设为 `1` 可全局关闭 `stderr` 实时进度心跳（等价于 `-q` / `--quiet`） |

@@ -714,6 +714,7 @@ class CodexBackend:
                 activity = f"tool:{tool_lbl}"
             elif itype == "file_change":
                 _finish_tool_item()
+                record.write_tool_calls += 1
                 changes = item.get("changes")
                 paths: list[str] = []
                 if isinstance(changes, list):

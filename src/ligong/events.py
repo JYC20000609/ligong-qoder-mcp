@@ -9,6 +9,26 @@ from .config import trace_enabled
 from .jobs import append_progress_entry
 from .tasks import TaskRecord, _emit_task_event, _write_task_meta
 
+_WRITE_TOOL_NAMES = frozenset(
+    {
+        "edit",
+        "write",
+        "multiedit",
+        "apply_patch",
+        "notebookedit",
+        "create_file",
+        "edit_file",
+        "write_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+    }
+)
+
+
+def _is_write_tool_label(label: str) -> bool:
+    name = label.split("(", 1)[0].strip().lower()
+    return name in _WRITE_TOOL_NAMES
+
 
 def _extract_session_id(obj: Any) -> str | None:
     if isinstance(obj, dict):
@@ -127,6 +147,7 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
         has_tools = bool(tools)
         if has_tools:
             record.tool_calls_completed += len(tools)
+            record.write_tool_calls += sum(1 for t in tools if _is_write_tool_label(t))
         if not trace_enabled():
             activity = "tool call" if has_tools else "assistant"
             tools, thinking, text = [], None, None

@@ -29,6 +29,15 @@ def _write_fake_qoder(directory: Path, name: str, script_body: str) -> Path:
     return path
 
 
+def _init_git_repo(work_dir: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=work_dir, check=True)
+    (work_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=work_dir, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=work_dir, check=True)
+
+
 class TestIdleWatchdogAndGracefulStop(unittest.IsolatedAsyncioTestCase):
     async def test_active_task_survives_beyond_idle_timeout(self) -> None:
         """A task emitting regular turns must NOT be killed even when total time > idle_timeout."""
@@ -143,6 +152,133 @@ time.sleep(30)
                 self.assertNotIn("-r sess-midtool", full["resume_hint"])
                 self.assertIn("progress.md", full["resume_hint"])
                 self.assertTrue(len(full["tool_trace_tail"]) == 1)
+
+    async def test_no_edit_spin_guardrail_and_max_turns_cap(self) -> None:
+        """Stop write tasks that spin with zero edits, allow Edit/Bash-modified/read-only runs, and enforce max_turns."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            work_dir = tmp / "work"
+            work_dir.mkdir()
+            # Initialize a git repo so `_has_workspace_modifications` can verify Bash edits too
+            await asyncio.to_thread(_init_git_repo, work_dir)
+
+            # 1) Pure read/Bash spin with zero edits trips `no_edit_spin` cleanly
+            fake_spin = _write_fake_qoder(
+                tmp,
+                "fake_spin.py",
+                """
+import json, signal, sys, time
+signal.signal(signal.SIGINT, lambda s, f: sys.exit(0))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-spin"}), flush=True)
+for i in range(1, 30):
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"git log -{i}"}}]}}), flush=True)
+    print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}), flush=True)
+    time.sleep(0.03)
+time.sleep(10)
+""",
+            )
+            env_spin = {
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "QODERCLI_BIN": str(fake_spin),
+                "CODEX_BIN": "/nonexistent/codex",
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
+            }
+            with mock.patch.dict(os.environ, env_spin):
+                rec = await _prepare_task_record(
+                    "Fix 4 issues", str(work_dir), use_worktree=False, worktree_name=None, model="Auto"
+                )
+                await _execute_task(
+                    rec,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=30,
+                    idle_timeout_seconds=10,
+                    max_turns=25,
+                    no_edit_turns=4,
+                    grace_sigint_seconds=1.0,
+                    grace_sigterm_seconds=0.5,
+                )
+                self.assertEqual(rec.status, "timeout")
+                self.assertEqual(rec.timeout_reason, "no_edit_spin")
+                self.assertGreaterEqual(rec.turns_completed, 4)
+                self.assertLess(rec.turns_completed, 20)
+                self.assertIn("zero file edits", rec.error or "")
+
+            # 2) Worker editing via Bash (no Edit tool call) is NOT falsely stopped by `no_edit_spin`
+            fake_bash_edit = _write_fake_qoder(
+                tmp,
+                "fake_bash_edit.py",
+                """
+import json, pathlib, sys, time
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-bash"}), flush=True)
+pathlib.Path("app.py").write_text("x = 2\\n", encoding="utf-8")
+for i in range(1, 7):
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"pytest -k t{i}"}}]}}), flush=True)
+    print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}), flush=True)
+    time.sleep(0.02)
+print(json.dumps({"type": "result", "subtype": "success", "result": "updated via bash", "num_turns": 6}), flush=True)
+""",
+            )
+            with mock.patch.dict(os.environ, {**env_spin, "QODERCLI_BIN": str(fake_bash_edit)}):
+                rec2 = await _prepare_task_record(
+                    "Update via script", str(work_dir), use_worktree=False, worktree_name=None, model="Auto"
+                )
+                await _execute_task(
+                    rec2,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=30,
+                    idle_timeout_seconds=10,
+                    max_turns=25,
+                    no_edit_turns=3,
+                )
+                self.assertEqual(rec2.status, "completed")
+                self.assertEqual(rec2.result, "updated via bash")
+
+            # 3) `max_turns` safety cap stops runaway runs even after edits
+            fake_runaway = _write_fake_qoder(
+                tmp,
+                "fake_runaway.py",
+                """
+import json, signal, sys, time
+signal.signal(signal.SIGINT, lambda s, f: sys.exit(0))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-max"}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "app.py"}}]}}), flush=True)
+print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}), flush=True)
+for i in range(2, 30):
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"echo {i}"}}]}}), flush=True)
+    print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}), flush=True)
+    time.sleep(0.03)
+time.sleep(10)
+""",
+            )
+            with mock.patch.dict(os.environ, {**env_spin, "QODERCLI_BIN": str(fake_runaway)}):
+                rec3 = await _prepare_task_record(
+                    "Runaway edit loop", str(work_dir), use_worktree=False, worktree_name=None, model="Auto"
+                )
+                await _execute_task(
+                    rec3,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=30,
+                    idle_timeout_seconds=10,
+                    max_turns=5,
+                    no_edit_turns=3,
+                    grace_sigint_seconds=1.0,
+                    grace_sigterm_seconds=0.5,
+                )
+                self.assertEqual(rec3.status, "timeout")
+                self.assertEqual(rec3.timeout_reason, "max_turns")
+                self.assertGreaterEqual(rec3.write_tool_calls, 1)
+                self.assertIn("max_turns", rec3.error or "")
 
     async def test_stalled_between_turns_after_tool_result_is_resumable(self) -> None:
         """If tool_result returned and SIGINT exited cleanly, session_resumable is True with -r hint."""

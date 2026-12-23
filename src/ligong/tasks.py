@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, DEFAULT_MAX_RUNTIME_SECONDS
+from .config import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_MAX_RUNTIME_SECONDS,
+    DEFAULT_MAX_TURNS,
+    DEFAULT_NO_EDIT_SPIN_TURNS,
+)
 from .jobs import append_job_event, atomic_write_json, task_icon
 from .processes import process_token
 from .stats import (
@@ -43,6 +48,7 @@ class TaskRecord:
     exit_code: int | None = None
     turns_completed: int = 0
     tool_calls_completed: int = 0
+    write_tool_calls: int = 0
     last_activity: str = "starting"
     last_assistant_text: str = ""
     progress_notes: list[str] = field(default_factory=list)
@@ -52,7 +58,9 @@ class TaskRecord:
     last_event_ts: float = field(default_factory=time.time)
     idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS
     max_runtime_seconds: float = DEFAULT_MAX_RUNTIME_SECONDS
-    timeout_reason: str | None = None  # None | idle_timeout | max_runtime
+    max_turns: int = DEFAULT_MAX_TURNS
+    no_edit_turns: int = DEFAULT_NO_EDIT_SPIN_TURNS
+    timeout_reason: str | None = None  # None | idle_timeout | max_runtime | max_turns | no_edit_spin
     termination_method: str | None = None  # None | sigint | sigterm | sigkill | exited
     label: str | None = None
     job_dir: str | None = None

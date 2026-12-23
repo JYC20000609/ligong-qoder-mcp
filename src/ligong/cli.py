@@ -24,10 +24,14 @@ from .backends.codex import resolve_codex_bin
 from .config import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
+    DEFAULT_MAX_TURNS,
     DEFAULT_MODEL_FALLBACK,
+    DEFAULT_NO_EDIT_SPIN_TURNS,
     DEFAULT_REASONING_EFFORT_FALLBACK,
     _resolve_idle_timeout,
     _resolve_max_runtime,
+    _resolve_max_turns,
+    _resolve_no_edit_turns,
     _resolve_qoder_bin,
     check_recursion_guard,
     trace_enabled,
@@ -177,6 +181,8 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         append_system_prompt=args.append_system_prompt,
         timeout_seconds=args.timeout,
         idle_timeout_seconds=args.idle_timeout,
+        max_turns=args.max_turns,
+        no_edit_turns=args.no_edit_turns,
         max_diff_chars=args.max_diff_chars,
         strict_mcp_config=not args.allow_external_mcp,
         label=args.worktree_name or record.task_id,
@@ -213,6 +219,8 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     effective_effort = backend_impl.resolve_reasoning_effort(args.reasoning_effort)
     effective_idle = _resolve_idle_timeout(args.idle_timeout)
     effective_max = _resolve_max_runtime(args.timeout)
+    effective_max_turns = _resolve_max_turns(args.max_turns)
+    effective_no_edit_turns = _resolve_no_edit_turns(args.no_edit_turns)
 
     request_payload = {
         "task_id": task_id,
@@ -230,6 +238,8 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         "append_system_prompt": args.append_system_prompt,
         "timeout_seconds": effective_max,
         "idle_timeout_seconds": effective_idle,
+        "max_turns": effective_max_turns,
+        "no_edit_turns": effective_no_edit_turns,
         "max_diff_chars": args.max_diff_chars,
         "strict_mcp_config": not args.allow_external_mcp,
     }
@@ -329,6 +339,8 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
                 append_system_prompt=req.get("append_system_prompt"),
                 timeout_seconds=req.get("timeout_seconds"),
                 idle_timeout_seconds=req.get("idle_timeout_seconds"),
+                max_turns=req.get("max_turns"),
+                no_edit_turns=req.get("no_edit_turns"),
                 max_diff_chars=int(req.get("max_diff_chars", 25000)),
                 strict_mcp_config=bool(req.get("strict_mcp_config", True)),
                 label=req.get("worktree_name") or task_id,
@@ -554,6 +566,8 @@ async def _run_one_batch_item(
         )
         timeout = int(item.get("timeout", item.get("max_runtime", args.timeout)))
         idle_timeout = int(item.get("idle_timeout", args.idle_timeout))
+        max_turns = int(item.get("max_turns", args.max_turns))
+        no_edit_turns = int(item.get("no_edit_turns", args.no_edit_turns))
         max_diff = int(item.get("max_diff_chars", args.max_diff_chars))
 
         raw_perm = item.get("permission_mode")
@@ -581,6 +595,8 @@ async def _run_one_batch_item(
             append_system_prompt=item.get("append_system_prompt", args.append_system_prompt),
             timeout_seconds=timeout,
             idle_timeout_seconds=idle_timeout,
+            max_turns=max_turns,
+            no_edit_turns=no_edit_turns,
             max_diff_chars=max_diff,
             strict_mcp_config=not args.allow_external_mcp,
             label=name,
@@ -859,6 +875,8 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
             "default_reasoning_effort": default_backend_impl.resolve_reasoning_effort(None),
             "default_idle_timeout_seconds": _resolve_idle_timeout(None),
             "default_max_runtime_seconds": _resolve_max_runtime(None),
+            "default_max_turns": _resolve_max_turns(None),
+            "default_no_edit_turns": _resolve_no_edit_turns(None),
             "auto_delegation_mode": get_global_mode()["mode"],
             "delegation_profile": get_global_mode()["effective_profile"],
             "error": "; ".join(errors) or None,
@@ -1027,6 +1045,24 @@ def build_parser() -> argparse.ArgumentParser:
             help=(
                 "Overall safety ceiling in seconds per task "
                 f"(default: {DEFAULT_MAX_RUNTIME_SECONDS}, 0 = unlimited; active tasks are NOT cut off early)."
+            ),
+        )
+        p.add_argument(
+            "--max-turns",
+            type=int,
+            default=_resolve_max_turns(None),
+            help=(
+                "Safety ceiling on worker turns per task "
+                f"(default: {DEFAULT_MAX_TURNS}, 0 = unlimited)."
+            ),
+        )
+        p.add_argument(
+            "--no-edit-turns",
+            type=int,
+            default=_resolve_no_edit_turns(None),
+            help=(
+                "Anti-spin guardrail for write tasks: stop and escalate to Brain if this many turns pass "
+                f"with zero file edits (default: {DEFAULT_NO_EDIT_SPIN_TURNS}, 0 = disabled; ignored for --read-only)."
             ),
         )
         p.add_argument("--max-diff-chars", type=int, default=25000, help="Max git diff chars in output (default: 25000).")

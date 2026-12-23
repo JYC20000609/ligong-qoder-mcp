@@ -13,13 +13,17 @@ from .backends import get_backend, resolve_backend_name
 from .config import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
+    DEFAULT_MAX_TURNS,
     DEFAULT_MODEL_FALLBACK,
+    DEFAULT_NO_EDIT_SPIN_TURNS,
     DEFAULT_REASONING_EFFORT_FALLBACK,
     VALID_PERMISSION_MODES,
     _build_qoder_command,
     _resolve_idle_timeout,
     _resolve_max_runtime,
+    _resolve_max_turns,
     _resolve_model,
+    _resolve_no_edit_turns,
     _resolve_qoder_bin,
     _resolve_reasoning_effort,
     check_recursion_guard,
@@ -79,7 +83,9 @@ MCP_INSTRUCTIONS = (
 __all__ = [
     "DEFAULT_IDLE_TIMEOUT_SECONDS",
     "DEFAULT_MAX_RUNTIME_SECONDS",
+    "DEFAULT_MAX_TURNS",
     "DEFAULT_MODEL_FALLBACK",
+    "DEFAULT_NO_EDIT_SPIN_TURNS",
     "DEFAULT_REASONING_EFFORT_FALLBACK",
     "TaskRecord",
     "_build_qoder_command",
@@ -176,6 +182,8 @@ async def _execute_task(
     append_system_prompt: str | None,
     timeout_seconds: float | None = None,
     idle_timeout_seconds: float | None = None,
+    max_turns: int | None = None,
+    no_edit_turns: int | None = None,
     max_diff_chars: int = 25000,
     strict_mcp_config: bool = True,
     grace_sigint_seconds: float = 5.0,
@@ -191,6 +199,8 @@ async def _execute_task(
     record.max_runtime_seconds = (
         timeout_seconds if timeout_seconds is not None else _resolve_max_runtime(None)
     )
+    record.max_turns = _resolve_max_turns(max_turns)
+    record.no_edit_turns = _resolve_no_edit_turns(no_edit_turns)
     record.label = label or record.label
     record._on_event = on_event or record._on_event
     job_dir = Path(record.job_dir) if record.job_dir else get_job_dir(record.task_id)

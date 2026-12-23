@@ -9,7 +9,31 @@ from pathlib import Path
 from .backends import get_backend
 from .config import read_only_command
 from .events import _ingest_stream_line
+from .git_ops import run_simple_cmd
 from .tasks import TaskRecord, _write_task_meta
+
+
+async def _has_workspace_modifications(record: TaskRecord) -> bool:
+    """Check whether a non-read-only git workspace already has uncommitted edits (e.g. via Bash)."""
+    if record.read_only or not record.exec_cwd:
+        return False
+    try:
+        rc, out, _ = await run_simple_cmd(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            cwd=record.exec_cwd,
+            timeout=10.0,
+        )
+        if rc != 0:
+            return False
+        for line in out.splitlines():
+            if len(line) < 4:
+                continue
+            rel = line[3:].split(" -> ", 1)[-1].strip()
+            if rel and rel not in record.preexisting:
+                return True
+        return False
+    except OSError:
+        return False
 
 
 def _signal_group(proc: asyncio.subprocess.Process, sig: int) -> bool:
@@ -100,10 +124,12 @@ async def run_process(
     if stop and stop.exists():
         raise asyncio.CancelledError
     idle, ceiling = record.idle_timeout_seconds, record.max_runtime_seconds
-    if idle < 0 or ceiling < 0:
-        raise ValueError("Timeout values must be non-negative")
+    max_turns, no_edit_turns = int(record.max_turns), int(record.no_edit_turns)
+    if idle < 0 or ceiling < 0 or max_turns < 0 or no_edit_turns < 0:
+        raise ValueError("Timeout and turn limit values must be non-negative")
     start = record.last_event_at = time.monotonic()
     record.last_event_ts = time.time()
+    workspace_dirty_verified = False
 
     if record.read_only:
         output = (
@@ -185,6 +211,30 @@ async def run_process(
             now = time.monotonic()
             if stop and stop.exists():
                 raise asyncio.CancelledError
+            if max_turns > 0 and record.turns_completed >= max_turns:
+                record.timeout_reason = "max_turns"
+                record.error = (
+                    f"{worker_name} reached max_turns safety cap ({max_turns} turns) "
+                    f"without finishing ({record.last_activity})"
+                )
+                return "timeout"
+            if (
+                not record.read_only
+                and no_edit_turns > 0
+                and record.turns_completed >= no_edit_turns
+                and record.write_tool_calls == 0
+                and not workspace_dirty_verified
+            ):
+                if await _has_workspace_modifications(record):
+                    workspace_dirty_verified = True
+                else:
+                    record.timeout_reason = "no_edit_spin"
+                    record.error = (
+                        f"{worker_name} spun for {record.turns_completed} turns with zero file edits "
+                        f"(no_edit_turns={no_edit_turns}, last: {record.last_activity}); "
+                        "escalate to Brain to split tasks or resolve ambiguity."
+                    )
+                    return "timeout"
             delay = 0.5
             for limit, since, reason in (
                 (idle, record.last_event_at, "idle_timeout"),

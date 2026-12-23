@@ -11,6 +11,8 @@ DEFAULT_MODEL_FALLBACK = "Auto"
 DEFAULT_REASONING_EFFORT_FALLBACK = "auto"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300
 DEFAULT_MAX_RUNTIME_SECONDS = 3600
+DEFAULT_MAX_TURNS = 240
+DEFAULT_NO_EDIT_SPIN_TURNS = 160
 DEFAULT_EFFICIENCY_PROMPT = (
     "Work efficiently, minimize round-trip turns, and stay strictly within the requested scope:\n"
     "1. Parallelize tool calls: whenever reading, searching, or inspecting multiple independent files or symbols, "
@@ -24,7 +26,9 @@ DEFAULT_EFFICIENCY_PROMPT = (
     "4. Execute directly without nested subagents or improvised builds: do NOT spawn internal Agent/Skill tools or run `git add`; "
     "start editing or writing deliverables early once target locations are confirmed, persist incremental report findings early, "
     "NEVER improvise Docker/container/cross-workspace native builds (`docker run`, full CMake/colcon/bazel builds) or hunt external "
-    "directories for build toolchains unless the prompt explicitly gives that exact build command, and stop promptly once deliverables are verified."
+    "directories for build toolchains unless the prompt explicitly gives that exact build command, "
+    "if you encounter a genuine design ambiguity or conflicting spec/test intent after initial investigation do NOT spin endlessly in git history — finish clear items and report the exact conflict concisely for the orchestrator to decide, "
+    "and stop promptly once deliverables are verified."
 )
 
 VALID_PERMISSION_MODES = {
@@ -128,6 +132,14 @@ def _resolve_idle_timeout(idle_timeout_seconds: float | None) -> int:
 
 def _resolve_max_runtime(timeout_seconds: float | None) -> int:
     return _resolve_int_setting(timeout_seconds, "LIGONG_MAX_RUNTIME", DEFAULT_MAX_RUNTIME_SECONDS)
+
+
+def _resolve_max_turns(max_turns: int | None) -> int:
+    return _resolve_int_setting(max_turns, "LIGONG_MAX_TURNS", DEFAULT_MAX_TURNS)
+
+
+def _resolve_no_edit_turns(no_edit_turns: int | None) -> int:
+    return _resolve_int_setting(no_edit_turns, "LIGONG_NO_EDIT_TURNS", DEFAULT_NO_EDIT_SPIN_TURNS)
 
 
 def _build_qoder_command(
