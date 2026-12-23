@@ -606,7 +606,8 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
         return 2
 
     started = time.time()
-    sem = asyncio.Semaphore(max(1, args.concurrency))
+    limit = int(args.concurrency)
+    sem = asyncio.Semaphore(limit) if limit > 0 else asyncio.Semaphore(len(items))
     results = await asyncio.gather(
         *[_run_one_batch_item(item, idx, args.cwd, args, sem) for idx, item in enumerate(items)],
         return_exceptions=True,
@@ -1102,7 +1103,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common_exec_flags(p_batch)
     p_batch.add_argument("--tasks-file", required=True, help="JSON file containing a list of {name, prompt, ...} tasks.")
-    p_batch.add_argument("--concurrency", type=int, default=4, help="Max parallel qodercli workers (default: 4).")
+    p_batch.add_argument(
+        "--concurrency",
+        type=int,
+        default=0,
+        help="Max parallel workers (default: 0 = unlimited; pass N > 0 to cap concurrency).",
+    )
 
     # ligong merge
     review = sub.add_parser("review", help="Refresh the merge snapshot and show the full diff without a model call.")

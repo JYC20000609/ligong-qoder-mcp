@@ -507,7 +507,7 @@ async def start_qoder_task(
 async def run_qoder_batch(
     tasks: list[dict[str, Any]],
     cwd: str,
-    concurrency: int = 4,
+    concurrency: int = 0,
     model: str | None = None,
     reasoning_effort: str | None = None,
     timeout_seconds: int | None = None,
@@ -586,7 +586,7 @@ async def run_qoder_batch(
             }
         )
 
-    sem = asyncio.Semaphore(max(1, concurrency))
+    sem = asyncio.Semaphore(concurrency) if concurrency > 0 else asyncio.Semaphore(max(1, len(prepared)))
 
     async def _run_with_sem(entry: dict[str, Any]) -> None:
         record = entry["record"]

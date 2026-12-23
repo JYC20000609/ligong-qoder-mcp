@@ -56,6 +56,9 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertFalse(args.no_worktree)
         self.assertFalse(args.allow_external_mcp)
 
+        b_default = parser.parse_args(["batch", "--cwd", "/tmp/repo", "--tasks-file", "/tmp/t.json"])
+        self.assertEqual(b_default.concurrency, 0)
+
         b_args = parser.parse_args(["batch", "--cwd", "/tmp/repo", "--tasks-file", "/tmp/t.json", "--concurrency", "3"])
         self.assertEqual(b_args.command, "batch")
         self.assertEqual(b_args.concurrency, 3)

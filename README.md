@@ -235,7 +235,8 @@ ligong prune --days 30
 一条命令并发执行：
 
 ```bash
-ligong batch --cwd /path/to/repo --tasks-file /tmp/tasks.json --concurrency 4
+# 默认不限并发（--concurrency 0），所有独立任务一起并行拉起；需手动限流时传 --concurrency N
+ligong batch --cwd /path/to/repo --tasks-file /tmp/tasks.json
 ```
 
 ### 4. 重新验收、合并与清理 (`ligong review` / `merge` / `clean`)

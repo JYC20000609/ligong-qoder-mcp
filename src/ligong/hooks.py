@@ -453,7 +453,7 @@ def handle_pre_tool_use(
             "[Ligong Policy] Do not spawn built-in subagents (`research` / `self`) — they consume "
             "primary Brain quota. Delegate via `run_command(WaitMsBeforeAsync=500)` (never pass `-m`/`--reasoning-effort` unless user asked):\n"
             "- Pin exact file paths, symbol/line anchors, scope boundaries, and 1 verification command in `<spec>` to skip blind search.\n"
-            "- Independent repos, modules, or review/analysis angles → shard into 2-4 parallel tasks via `ligong batch --cwd <dir> --tasks-file <file> --concurrency 4`.\n"
+            "- Independent repos, modules, or review/analysis angles → shard naturally into parallel tasks via `ligong batch --cwd <dir> --tasks-file <file>`.\n"
             "- Single bounded scouting/review/analysis: `ligong run --cwd <dir> --read-only \"<spec>\"` (add `--output-dir <dir>` for persistent reports)\n"
             "- Single bounded coding/test-fix/doc task: `ligong run --cwd <dir> --worktree-name <slug> \"<spec>\"`"
         ),
@@ -586,7 +586,7 @@ def handle_pre_invocation(
                 phase0_msg = (
                     "[Ligong Phase-0 Gate · heavy] Context-isolation mode: keep routine coding/edits on Brain, "
                     "and offload high-noise exploration (large logs/datasets, wide audits) or parallel fan-out "
-                    "via `ligong run --read-only` or `ligong batch --concurrency 4`."
+                    "via `ligong run --read-only` or `ligong batch`."
                 )
             elif profile == "eco":
                 phase0_msg = (
@@ -598,7 +598,7 @@ def handle_pre_invocation(
                 phase0_msg = (
                     "[Ligong Phase-0 Gate · balanced] Architect/Editor mode: keep decisions, localized fixes, docs, diff review, "
                     "and interactive/host-only external ops on Brain; delegate wide exploration (`--read-only`) and "
-                    "substantial post-design execution via `ligong run` or `ligong batch --concurrency 4`."
+                    "substantial post-design execution via `ligong run` or `ligong batch`."
                 )
             return {
                 "injectSteps": [{"systemMessage": {"systemMessage": phase0_msg + compact_tip}}],
