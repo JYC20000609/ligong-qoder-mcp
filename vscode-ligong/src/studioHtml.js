@@ -422,7 +422,7 @@ function buildStudioHtml(nonce) {
 
       <div class="policy-head">
         <span class="policy-title">分工策略</span>
-        <span class="policy-badge" id="policyBadge">预计省 ~60% 主额度</span>
+        <span class="policy-badge" id="policyBadge">编码省 ~50–65%</span>
       </div>
       <div class="balance-track" id="balanceTrack" title="左：主模型占比 · 右：Ligong 分担占比">
         <div class="balance-brain" id="balanceBrain" style="width:40%"></div>
@@ -576,21 +576,21 @@ function buildStudioHtml(nonce) {
       idx: 1,
     },
     heavy: {
-      badge: '预计省 ~45% 主额度',
+      badge: '编码省 ~30–45%',
       desc: '日常开发与文档由主模型直做，大日志与跨仓审计交 Ligong',
-      brainPct: 55,
+      brainPct: 60,
       idx: 0,
     },
     balanced: {
-      badge: '预计省 ~60% 主额度',
+      badge: '编码省 ~50–65%',
       desc: '主模型负责方案、小改与验收，重开发与审计交 Ligong',
-      brainPct: 40,
+      brainPct: 42,
       idx: 1,
     },
     eco: {
-      badge: '预计省 ~80% 主额度',
+      badge: '编码省 ~65–80%',
       desc: '主模型专注决策、定方案与看 Diff，重读写与长文档全交 Ligong',
-      brainPct: 20,
+      brainPct: 25,
       idx: 2,
     },
   };

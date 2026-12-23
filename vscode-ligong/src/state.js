@@ -128,9 +128,9 @@ function cleanActivity(raw) {
 }
 
 const DELEGATION_PROFILES = [
-  { id: "heavy", label: "主模型优先", desc: "日常开发直做 · 仅大日志与跨仓审计交 Ligong（预计省 ~45%）" },
-  { id: "balanced", label: "均衡协作", desc: "方案、小改与验收留主模型 · 重开发与审计交 Ligong（预计省 ~60%）" },
-  { id: "eco", label: "力工优先", desc: "主模型专注决策与看 Diff · 重读写与长文档全交 Ligong（预计省 ~80%）" },
+  { id: "heavy", label: "主模型优先", desc: "日常开发直做 · 仅大日志与跨仓审计交 Ligong（编码省 ~30–45%）" },
+  { id: "balanced", label: "均衡协作", desc: "方案、小改与验收留主模型 · 重开发与审计交 Ligong（编码省 ~50–65%）" },
+  { id: "eco", label: "力工优先", desc: "主模型专注决策与看 Diff · 重读写与长文档全交 Ligong（编码省 ~65–80%）" },
   { id: "off", label: "已暂停", desc: "暂停自动委派 · 全部任务由主模型直连处理" },
 ];
 const VALID_ACTIVE_PROFILES = new Set(["heavy", "balanced", "eco"]);

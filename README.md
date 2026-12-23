@@ -347,9 +347,9 @@ ligong stats --stats-file /path/to/stats.jsonl
 | 档位 | 命令 | 职责分工（主模型 vs Ligong） |
 | :--- | :--- | :--- |
 | **已暂停** | `ligong off` | 100% 主模型直连，停用自动委派与运行时 Hook |
-| **主模型优先（`heavy`）** | `ligong mode heavy` | 日常开发与文档由主模型直做，大日志与跨仓审计交 Ligong（预计省 ~45%） |
-| **均衡协作（`balanced` · 默认）** | `ligong mode balanced` | 主模型负责方案、小改与验收，重开发与审计交 Ligong（预计省 ~60%） |
-| **力工优先（`eco`）** | `ligong mode eco` | 主模型专注决策、定方案与看 Diff，重读写与长文档全交 Ligong（预计省 ~80%） |
+| **主模型优先（`heavy`）** | `ligong mode heavy` | 日常开发与文档由主模型直做，大日志与跨仓审计交 Ligong（编码重活省 ~30–45%） |
+| **均衡协作（`balanced` · 默认）** | `ligong mode balanced` | 主模型负责方案、小改与验收，重开发与审计交 Ligong（编码重活省 ~50–65%） |
+| **力工优先（`eco`）** | `ligong mode eco` | 主模型专注决策、定方案与看 Diff，重读写与长文档全交 Ligong（编码重活省 ~65–80%） |
 
 ```bash
 ligong mode eco                   # 🔋 切到纯指挥官模式（最大化省大脑配额）
