@@ -2,7 +2,7 @@
   "name": "ligong-statusbar",
   "displayName": "Ligong",
   "description": "Minimalist, zero-terminal orchestrator console & status bar for Ligong: one-click delegation toggle, live event stream, per-model telemetry, and worktree controls.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",
