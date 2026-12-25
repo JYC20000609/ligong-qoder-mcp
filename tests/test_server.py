@@ -91,7 +91,7 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertEqual(cmd[-2:], ["--", "Add unit tests"])
 
         ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
-        self.assertIn("--no-session-persistence", ro_cmd)
+        self.assertNotIn("--no-session-persistence", ro_cmd)
 
         auto_cmd = _build_qoder_command(
             "Quick fix",
