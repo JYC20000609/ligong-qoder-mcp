@@ -1111,7 +1111,6 @@ def run_cell(
                 "--strict-mcp-config",
                 "--disallowed-tools",
                 "Agent,Skill",
-                "--no-session-persistence",
                 "--append-system-prompt",
                 ARENA_SYSTEM_PROMPT,
                 "-m",
