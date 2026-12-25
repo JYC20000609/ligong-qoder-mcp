@@ -175,8 +175,9 @@ def _build_qoder_command(
         cmd.append("--strict-mcp-config")
     if os.environ.get("LIGONG_ALLOW_NESTED") != "1":
         cmd.extend(["--disallowed-tools", "Agent,Skill"])
-    if read_only and not resume_session_id:
-        cmd.append("--no-session-persistence")
+    # Do not pass --no-session-persistence: qodercli (e.g. 1.0.34) rejects it
+    # and exits 1 with Usage. --read-only already isolates HOME in tmpfs via
+    # bwrap, so session files never persist to the host.
     if model:
         cmd.extend(["-m", model])
     if reasoning_effort and reasoning_effort.strip().lower() not in ("auto", "default"):
