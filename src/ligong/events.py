@@ -103,8 +103,61 @@ def _summarize_assistant_event(obj: dict[str, Any]) -> tuple[str | None, str | N
     return activity, full_text
 
 
+def _extract_error_detail(obj: dict[str, Any]) -> str | None:
+    """Extract human-readable error messages from qodercli error/result JSON objects."""
+    parts: list[str] = []
+    errors = obj.get("errors")
+    if isinstance(errors, list):
+        for item in errors:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict):
+                msg = item.get("message") or item.get("error") or item.get("detail")
+                if isinstance(msg, str) and msg.strip():
+                    parts.append(msg.strip())
+    elif isinstance(errors, str) and errors.strip():
+        parts.append(errors.strip())
+
+    err_field = obj.get("error")
+    if isinstance(err_field, str) and err_field.strip():
+        parts.append(err_field.strip())
+    elif isinstance(err_field, dict):
+        msg = err_field.get("message") or err_field.get("detail") or err_field.get("code")
+        if isinstance(msg, str) and msg.strip():
+            parts.append(msg.strip())
+
+    msg_field = obj.get("message")
+    if isinstance(msg_field, str) and msg_field.strip():
+        parts.append(msg_field.strip())
+
+    if not parts:
+        return None
+    deduped = list(dict.fromkeys(parts))
+    code = obj.get("error_code")
+    joined = "; ".join(deduped)
+    if code is not None and str(code) not in joined:
+        return f"[{code}] {joined}"
+    return joined
+
+
+def _append_raw_stdout_line(record: TaskRecord, line: str) -> None:
+    snippet = line if len(line) <= 1000 else line[:997] + "..."
+    record.raw_stdout_tail.append(snippet)
+    if len(record.raw_stdout_tail) > 40:
+        record.raw_stdout_tail = record.raw_stdout_tail[-40:]
+
+
 def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
-    if obj.get("type") not in {
+    etype = obj.get("type")
+    if etype == "error":
+        record.last_event_at = time.monotonic()
+        record.last_event_ts = time.time()
+        detail = _extract_error_detail(obj) or json.dumps(obj, ensure_ascii=False)[:400]
+        record.error = detail
+        record.last_activity = f"error: {detail[:120]}"
+        _write_task_meta(record)
+        return True
+    if etype not in {
         "assistant",
         "result",
         "user",
@@ -119,8 +172,6 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
     sid = _extract_session_id(obj)
     if sid and not record.session_id:
         record.session_id = sid
-
-    etype = obj.get("type")
 
     if etype in ("assistant", "result"):
         usage = obj.get("usage")
@@ -195,6 +246,10 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
             # `turns_completed` below already-observed assistant/tool steps.
             record.turns_completed = max(record.turns_completed, obj["num_turns"])
         res_text = obj.get("result")
+        is_err_result = bool(
+            obj.get("is_error") or str(obj.get("subtype", "")).startswith("error")
+        )
+        err_detail = _extract_error_detail(obj)
         if (
             isinstance(res_text, str)
             and res_text.strip()
@@ -202,13 +257,13 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
             and res_text
         ):
             record.result = res_text
+        elif err_detail:
+            record.error = err_detail
         else:
             record.error = "qodercli emitted an empty or invalid result event"
         record.last_activity = f"finished ({obj.get('subtype', 'done')})"
-        if (
-            obj.get("is_error") or str(obj.get("subtype", "")).startswith("error")
-        ) and not record.error:
-            record.error = str(res_text or "qodercli reported error")
+        if is_err_result and not record.error:
+            record.error = err_detail or str(res_text or "qodercli reported error")
 
         duration_api_ms = obj.get("duration_api_ms")
         if isinstance(duration_api_ms, (int, float)):
@@ -234,14 +289,18 @@ def _ingest_stream_line(record: TaskRecord, line: str) -> None:
     try:
         obj = json.loads(line)
     except json.JSONDecodeError:
+        _append_raw_stdout_line(record, line)
         return
 
     if not isinstance(obj, dict):
+        _append_raw_stdout_line(record, line)
         return
 
     from .backends import get_backend
 
-    get_backend(record.backend).ingest_event(record, obj)
+    handled = get_backend(record.backend).ingest_event(record, obj)
+    if not handled:
+        _append_raw_stdout_line(record, line)
 
 
 def _parse_qoder_output(raw_stdout: str) -> tuple[Any, str | None]:

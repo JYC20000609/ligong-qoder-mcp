@@ -254,10 +254,26 @@ async def run_process(
                 finished.result()  # Surface a reader exception before waiting for process exit.
 
         if proc.returncode or record.error:
-            record.error = record.error or f"{worker_name} exited with code {proc.returncode}"
+            if not record.error:
+                diag_parts: list[str] = []
+                if record.stderr:
+                    stderr_lines = [ln.strip() for ln in record.stderr.splitlines() if ln.strip()]
+                    if stderr_lines:
+                        diag_parts.append(" | ".join(stderr_lines[-3:])[:400])
+                if not diag_parts and record.raw_stdout_tail:
+                    diag_parts.append(" | ".join(record.raw_stdout_tail[-3:])[:400])
+                suffix = f": {diag_parts[0]}" if diag_parts else ""
+                record.error = f"{worker_name} exited with code {proc.returncode}{suffix}"
             return "failed"
         if record.result is None:
-            record.error = f"{worker_name} exited without a valid final result event"
+            detail = ""
+            if record.raw_stdout_tail:
+                detail = f": {' | '.join(record.raw_stdout_tail[-2:])[:300]}"
+            elif record.stderr:
+                stderr_lines = [ln.strip() for ln in record.stderr.splitlines() if ln.strip()]
+                if stderr_lines:
+                    detail = f": {' | '.join(stderr_lines[-2:])[:300]}"
+            record.error = f"{worker_name} exited without a valid final result event{detail}"
             return "failed"
         return "completed"
     finally:

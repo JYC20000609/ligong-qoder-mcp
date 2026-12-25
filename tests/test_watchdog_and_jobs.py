@@ -280,6 +280,115 @@ time.sleep(10)
                 self.assertGreaterEqual(rec3.write_tool_calls, 1)
                 self.assertIn("max_turns", rec3.error or "")
 
+    async def test_qoder_error_diagnostics_captured_from_errors_array_and_raw_stdout(self) -> None:
+        """Surface qodercli JSON `errors` array, `type=error`, raw stdout, and stderr into error/events."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            work_dir = tmp / "work"
+            work_dir.mkdir()
+
+            # 1) result event with errors[] array & empty stderr (e.g. API ECONNREFUSED)
+            fake_api_err = _write_fake_qoder(
+                tmp,
+                "fake_api_err.py",
+                """
+import json, sys
+print(json.dumps({
+    "type": "result",
+    "subtype": "error_during_execution",
+    "is_error": True,
+    "num_turns": 0,
+    "errors": ["API Error: ECONNREFUSED: Unable to connect."],
+    "error_code": 500,
+}), flush=True)
+sys.exit(1)
+""",
+            )
+            env_base = {
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "CODEX_BIN": "/nonexistent/codex",
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
+            }
+            with mock.patch.dict(os.environ, {**env_base, "QODERCLI_BIN": str(fake_api_err)}):
+                rec1 = await _prepare_task_record(
+                    "Check API failure", str(work_dir), use_worktree=False, worktree_name=None, model="Auto"
+                )
+                await _execute_task(
+                    rec1,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=15,
+                    idle_timeout_seconds=10,
+                )
+                self.assertEqual(rec1.status, "failed")
+                self.assertIn("500", rec1.error or "")
+                self.assertIn("ECONNREFUSED", rec1.error or "")
+                self.assertNotIn("empty or invalid result event", rec1.error or "")
+                done_line = format_event_line(
+                    {"kind": "done", "status": "failed", "turns_completed": 0, "error": rec1.error}
+                )
+                self.assertIn("ECONNREFUSED", done_line)
+
+            # 2) non-JSON stdout error with empty stderr & exit code 1
+            fake_raw_out = _write_fake_qoder(
+                tmp,
+                "fake_raw_out.py",
+                """
+import sys
+print("Authentication expired: please run qodercli login", flush=True)
+sys.exit(1)
+""",
+            )
+            with mock.patch.dict(os.environ, {**env_base, "QODERCLI_BIN": str(fake_raw_out)}):
+                rec2 = await _prepare_task_record(
+                    "Check raw stdout failure", str(work_dir), use_worktree=False, worktree_name=None, model="Auto"
+                )
+                await _execute_task(
+                    rec2,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=15,
+                    idle_timeout_seconds=10,
+                )
+                self.assertEqual(rec2.status, "failed")
+                self.assertIn("Authentication expired", rec2.error or "")
+                full2 = rec2.to_full_dict()
+                self.assertIn("Authentication expired: please run qodercli login", full2.get("raw_stdout_tail", []))
+                meta2 = json.loads((Path(rec2.job_dir) / "meta.json").read_text(encoding="utf-8"))
+                self.assertIn("Authentication expired", meta2.get("error") or "")
+
+            # 3) stderr-only failure surfaces stderr directly inside record.error
+            fake_stderr = _write_fake_qoder(
+                tmp,
+                "fake_stderr.py",
+                """
+import sys
+print("Not logged in · Please run /login", file=sys.stderr, flush=True)
+sys.exit(1)
+""",
+            )
+            with mock.patch.dict(os.environ, {**env_base, "QODERCLI_BIN": str(fake_stderr)}):
+                rec3 = await _prepare_task_record(
+                    "Check stderr failure", str(work_dir), use_worktree=False, worktree_name=None, model="Auto"
+                )
+                await _execute_task(
+                    rec3,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=15,
+                    idle_timeout_seconds=10,
+                )
+                self.assertEqual(rec3.status, "failed")
+                self.assertIn("Not logged in", rec3.error or "")
+
     async def test_stalled_between_turns_after_tool_result_is_resumable(self) -> None:
         """If tool_result returned and SIGINT exited cleanly, session_resumable is True with -r hint."""
         with tempfile.TemporaryDirectory() as d:

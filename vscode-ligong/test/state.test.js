@@ -135,7 +135,7 @@ test("instant model/backend/effort preferences, live events reader, and graceful
     const evLines = [
       JSON.stringify({ kind: "start", time: "18:00:01", model: "DeepSeek-V4-Pro", reasoning_effort: "high" }),
       JSON.stringify({ kind: "turn", turn: 1, time: "18:00:04", thinking: "Inspecting auth flow", tools: ["Read(src/auth.py)"] }),
-      JSON.stringify({ kind: "done", status: "completed", time: "18:00:12", elapsed_seconds: 11 }),
+      JSON.stringify({ kind: "done", status: "failed", time: "18:00:12", elapsed_seconds: 11, error: "[500] API Error: ECONNREFUSED" }),
       '{"kind":"turn","incomplete":',
     ].join("\n");
     fs.writeFileSync(path.join(jobDir, "events.jsonl"), evLines, "utf8");
@@ -144,6 +144,7 @@ test("instant model/backend/effort preferences, live events reader, and graceful
     assert.equal(live.events.length, 3);
     assert.equal(live.events[1].thinking, "Inspecting auth flow");
     assert.deepEqual(live.events[1].tools, ["Read(src/auth.py)"]);
+    assert.equal(live.events[2].error, "[500] API Error: ECONNREFUSED");
 
     const runId = "q-running9";
     fs.mkdirSync(path.join(sb.runsDir, runId), { recursive: true });

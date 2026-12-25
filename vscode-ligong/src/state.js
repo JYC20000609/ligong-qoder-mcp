@@ -546,6 +546,7 @@ function readJobLiveEvents(runsDir, taskId, maxEvents = 80) {
       tools,
       activity: typeof ev.activity === "string" ? ev.activity.trim() : "",
       status: typeof ev.status === "string" ? ev.status : "",
+      error: typeof ev.error === "string" ? ev.error.trim() : "",
       model: typeof ev.model === "string" ? ev.model : "",
       effort: typeof ev.reasoning_effort === "string" ? ev.reasoning_effort : "",
     });
@@ -703,6 +704,7 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
     branch,
     hasPendingWorktree: !isRunning && worktreeExists && Boolean(repoDir && branch),
     offloadHint: usage.offload_hint || "",
+    error: typeof src.error === "string" ? src.error.trim() : (typeof (meta && meta.error) === "string" ? meta.error.trim() : ""),
     startedAt,
   };
 }

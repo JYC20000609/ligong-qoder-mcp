@@ -203,8 +203,10 @@ def format_event_line(event: dict[str, Any]) -> str:
         icon = {"completed": "✅", "timeout": "⏱️", "cancelled": "🛑"}.get(status, "❌")
         turns = event.get("turns_completed", 0)
         pf = event.get("progress_file") or ""
+        err = _compact_snippet(event.get("error"), 120) if status != "completed" else ""
+        err_part = f" | {err}" if err else ""
         tail = f" | trace: {pf}" if pf else ""
-        return f"[{ts}] {badge} {label} | done{elapsed_str} | {icon} {status} ({turns} turns){tail}"
+        return f"[{ts}] {badge} {label} | done{elapsed_str} | {icon} {status} ({turns} turns){err_part}{tail}"
 
     msg = _compact_snippet(str(event.get("message") or event.get("activity") or ""), 100)
     return f"[{ts}] {badge} {label} | {kind}{elapsed_str} | {msg}"

@@ -70,6 +70,7 @@ class TaskRecord:
     result: Any = None
     session_id: str | None = None
     stderr: str = ""
+    raw_stdout_tail: list[str] = field(default_factory=list)
     git_status: str = ""
     git_diff_stat: str = ""
     git_diff: str = ""
@@ -232,6 +233,8 @@ class TaskRecord:
             partial = self.accumulated_partial_text()
             if partial and not self.result:
                 data["partial_text"] = partial
+            if self.raw_stdout_tail:
+                data["raw_stdout_tail"] = self.raw_stdout_tail[-20:]
             if self.tool_trace:
                 data["tool_trace_tail"] = self.tool_trace[-10:]
             if self.timeout_reason:
@@ -313,6 +316,7 @@ def _write_task_meta(record: TaskRecord) -> None:
         "progress_file": record.progress_file,
         "events_file": record.events_file,
         "result_file": record.result_file,
+        "error": record.error,
         "pid": os.getpid(),
         "worker_pid": os.getpid() if record.detached else None,
         "worker_token": process_token(os.getpid()) if record.detached else None,

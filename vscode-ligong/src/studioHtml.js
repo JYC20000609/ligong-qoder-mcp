@@ -330,6 +330,9 @@ function buildStudioHtml(nonce) {
   .ev-row.thought { border-left-color: #8b5cf6; }
   .ev-row.tool { border-left-color: var(--sky); }
   .ev-row.done { border-left-color: var(--emerald); }
+  .ev-row.done.failed { border-left-color: var(--rose); }
+  .ev-row.done.timeout { border-left-color: var(--amber); }
+  .ev-err { color: #fda4af; font-size: 10.5px; margin-top: 3px; word-break: break-word; }
   .ev-meta {
     display: flex; justify-content: space-between; font-size: 10px; color: var(--muted);
     font-family: var(--mono); margin-bottom: 2px;
@@ -921,9 +924,15 @@ function buildStudioHtml(nonce) {
           </div>\`;
       }
       if (ev.kind === 'done') {
+        const st = (ev.status || 'done').toLowerCase();
+        const stCls = st === 'completed' ? '' : (st === 'timeout' ? ' timeout' : ' failed');
+        const errHtml = ev.error
+          ? \`<div class="ev-err mono">\${esc(ev.error.length > 260 ? ev.error.slice(0, 259) + '…' : ev.error)}</div>\`
+          : '';
         return \`
-          <div class="ev-row done">
+          <div class="ev-row done\${stCls}">
             <div class="ev-meta"><span>\${esc((ev.status || 'DONE').toUpperCase())}</span><span>\${esc(ev.time)}\${ev.elapsedSeconds != null ? ' · ' + fmtDur(ev.elapsedSeconds) : ''}</span></div>
+            \${errHtml}
           </div>\`;
       }
       const hasThought = Boolean(ev.thinking);
@@ -1047,11 +1056,15 @@ function buildStudioHtml(nonce) {
     } else {
       recList.innerHTML = snap.recentJobs.slice(0, 6).map((j) => {
         const dotCls = j.status === 'completed' ? '' : (j.status === 'timeout' ? 'amber' : 'rose');
-        const statusNote = j.status === 'crashed' ? ' · 已中断' : (j.status === 'timeout' ? ' · 超时' : '');
-        const hint = j.offloadHint ? (' · ' + j.offloadHint) : statusNote;
+        const statusNote = j.status === 'crashed' ? ' · 已中断' : (j.status === 'timeout' ? ' · 超时' : (j.status === 'failed' ? ' · 失败' : ''));
+        const errSnippet = (j.status !== 'completed' && j.error)
+          ? (' · ' + (j.error.length > 52 ? j.error.slice(0, 51) + '…' : j.error))
+          : '';
+        const hint = j.offloadHint ? (' · ' + j.offloadHint) : (errSnippet || statusNote);
+        const rowTitle = j.error ? ('点击查看事件流 — ' + j.error) : '点击查看事件流';
         return \`
           <div class="row-item">
-            <div class="row-main" data-stream-row="\${esc(j.taskId)}" title="点击查看事件流">
+            <div class="row-main" data-stream-row="\${esc(j.taskId)}" title="\${esc(rowTitle)}">
               <div class="row-title">
                 <span class="status-dot \${dotCls}"></span>
                 <span class="mono">\${esc(j.label)}</span>
