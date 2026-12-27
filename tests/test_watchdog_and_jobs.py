@@ -10,7 +10,15 @@ from pathlib import Path
 from unittest import mock
 
 from ligong.cli import _cmd_doctor, _compact_task_payload, build_parser
-from ligong.jobs import format_event_line, inspect_job, list_jobs, stop_job, task_icon
+from ligong.engine import _make_child_preexec
+from ligong.jobs import (
+    format_event_line,
+    inspect_job,
+    list_jobs,
+    prune_stale_active_markers,
+    stop_job,
+    task_icon,
+)
 from ligong.server import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
@@ -651,6 +659,78 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "resul
             listed = list_jobs(limit=10, runs_dir=runs_dir)
             self.assertEqual(len(listed), 1)
             self.assertEqual(listed[0]["task_id"], task_id)
+
+    def test_prune_stale_active_markers_removes_dead_and_finished_only(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runs_dir = Path(d) / "runs"
+            active = runs_dir / ".active"
+            active.mkdir(parents=True)
+            live_pid = os.getpid()
+            dead_pid = 999_999_999
+
+            def _job(name: str, meta: dict | None, *, write_result: bool = False) -> None:
+                job_dir = runs_dir / name
+                job_dir.mkdir(parents=True, exist_ok=True)
+                if meta is not None:
+                    (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+                if write_result:
+                    (job_dir / "result.json").write_text(
+                        json.dumps({"status": "completed"}), encoding="utf-8"
+                    )
+                (active / name).write_text("", encoding="utf-8")
+
+            _job(
+                "q-finished",
+                {"status": "running", "worker_pid": live_pid},
+                write_result=True,
+            )
+            _job("q-dead", {"status": "running", "worker_pid": dead_pid})
+            _job("q-nometa", None)
+            _job("q-completed", {"status": "completed", "worker_pid": live_pid})
+            _job("q-live", {"status": "running", "worker_pid": live_pid})
+            _job("q-live-pid", {"status": "running", "pid": live_pid})
+            (active / "q-dir").mkdir()
+            try:
+                (active / "q-symlink").symlink_to(active / "q-live")
+            except OSError:
+                pass
+
+            removed = prune_stale_active_markers(runs_dir)
+            self.assertEqual(removed, 4)
+            for name in ("q-finished", "q-dead", "q-nometa", "q-completed"):
+                self.assertFalse((active / name).exists(), name)
+            for name in ("q-live", "q-live-pid"):
+                self.assertTrue((active / name).is_file(), name)
+            self.assertTrue((active / "q-dir").is_dir())
+            if (active / "q-symlink").is_symlink():
+                self.assertTrue((active / "q-symlink").is_symlink())
+
+            # list_jobs / inspect_job prune zombie markers on entry.
+            _job("q-auto-list", {"status": "running", "worker_pid": dead_pid})
+            list_jobs(limit=50, runs_dir=runs_dir)
+            self.assertFalse((active / "q-auto-list").exists())
+
+            _job("q-auto-inspect", {"status": "completed", "worker_pid": live_pid})
+            inspected = inspect_job("q-live", runs_dir=runs_dir)
+            self.assertEqual(inspected["status"], "running")
+            self.assertFalse((active / "q-auto-inspect").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX session preexec helper")
+    def test_make_child_preexec_spawns_in_fresh_session(self) -> None:
+        preexec = _make_child_preexec()
+        self.assertTrue(callable(preexec))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os; print(os.getsid(0) == os.getpid() and os.getpgrp() == os.getpid())",
+            ],
+            preexec_fn=preexec,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(proc.stdout.strip(), "True")
 
     def test_detached_stop_gracefully_terminates_hanging_worker(self) -> None:
         with tempfile.TemporaryDirectory() as d:

@@ -140,6 +140,8 @@ def _publish(record: TaskRecord, status: str) -> None:
             (Path(record.job_dir).parent / ".active" / record.task_id).unlink(missing_ok=True)
         except OSError:
             pass
+    full_payload = record.to_full_dict()
+    usage = full_payload.get("usage") or {}
     try:
         record_task_stats(
             {
@@ -159,6 +161,10 @@ def _publish(record: TaskRecord, status: str) -> None:
                 "context_usage_ratio": record.context_usage_ratio,
                 "estimated_prompt_tokens": estimate_tokens(record.prompt),
                 "estimated_output_tokens": estimate_tokens(_output_text(record)),
+                "repo_name": Path(record.repo_dir).name if record.repo_dir else "",
+                "estimated_saved_tokens": int(usage.get("estimated_saved_tokens") or 0),
+                "estimated_saving_pct": usage.get("estimated_saving_pct"),
+                "worker_tokens_est": int(usage.get("worker_tokens_est") or 0),
             }
         )
     except OSError:
@@ -166,7 +172,7 @@ def _publish(record: TaskRecord, status: str) -> None:
     # Publish the completion file last. Waiters can immediately release their temporary directory.
     if record.result_file:
         try:
-            atomic_write_json(Path(record.result_file), record.to_full_dict())
+            atomic_write_json(Path(record.result_file), full_payload)
         except OSError as exc:
             record.error = f"Cannot persist task result: {exc}"
             record.status = "failed"

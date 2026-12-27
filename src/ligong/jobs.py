@@ -270,6 +270,41 @@ def read_job_result(task_id: str, runs_dir: Path | None = None) -> dict[str, Any
         return None
 
 
+def prune_stale_active_markers(runs_dir: Path | None = None) -> int:
+    root = get_runs_dir(runs_dir)
+    active = root / ".active"
+    if not active.is_dir():
+        return 0
+    try:
+        markers = list(active.iterdir())
+    except OSError:
+        return 0
+    removed = 0
+    for marker in markers:
+        try:
+            if marker.is_symlink() or not marker.is_file():
+                continue
+        except OSError:
+            continue
+        job_dir = root / marker.name
+        meta = read_job_meta(marker.name, root)
+        stale = (
+            (job_dir / "result.json").exists()
+            or meta is None
+            or meta.get("status") != "running"
+        )
+        if not stale:
+            pid = meta.get("worker_pid") or meta.get("pid")
+            stale = not is_pid_alive(pid)
+        if stale:
+            try:
+                marker.unlink()
+            except OSError:
+                continue
+            removed += 1
+    return removed
+
+
 def read_progress_tail(progress_path: Path, max_chars: int = 2000) -> str:
     if not progress_path.exists():
         return ""
@@ -286,6 +321,10 @@ def read_progress_tail(progress_path: Path, max_chars: int = 2000) -> str:
 
 
 def inspect_job(task_id: str, runs_dir: Path | None = None) -> dict[str, Any]:
+    try:
+        prune_stale_active_markers(runs_dir)
+    except OSError:
+        pass
     job_dir = get_job_dir(task_id, runs_dir)
     result = read_job_result(task_id, runs_dir)
     meta = read_job_meta(task_id, runs_dir)
@@ -343,6 +382,10 @@ def _recent_dirs(root: Path, limit: int) -> list[Path]:
 
 
 def list_jobs(limit: int = 20, runs_dir: Path | None = None) -> list[dict[str, Any]]:
+    try:
+        prune_stale_active_markers(runs_dir)
+    except OSError:
+        pass
     root = get_runs_dir(runs_dir)
     if not root.is_dir():
         return []

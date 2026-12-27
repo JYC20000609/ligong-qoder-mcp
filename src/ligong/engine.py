@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -34,6 +36,18 @@ async def _has_workspace_modifications(record: TaskRecord) -> bool:
         return False
     except OSError:
         return False
+
+
+def _make_child_preexec():
+    def _preexec() -> None:
+        os.setsid()
+        if sys.platform.startswith("linux"):
+            try:
+                ctypes.CDLL("libc.so.6").prctl(1, int(signal.SIGTERM))
+            except (OSError, AttributeError):
+                pass
+
+    return _preexec
 
 
 def _signal_group(proc: asyncio.subprocess.Process, sig: int) -> bool:
@@ -196,8 +210,12 @@ async def run_process(
         env=worker_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
         limit=10 * 1024 * 1024,
+        **(
+            {"preexec_fn": _make_child_preexec()}
+            if os.name == "posix"
+            else {"start_new_session": True}
+        ),
     )
     record._proc = proc
     _write_task_meta(record)

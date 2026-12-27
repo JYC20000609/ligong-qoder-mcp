@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from ligong.cli import build_parser
-from ligong.server import TaskRecord, _ingest_stream_line
+from ligong.server import TaskRecord, _ingest_stream_line, _publish
 from ligong.stats import (
     estimate_tokens,
     format_stats_report,
@@ -123,6 +123,115 @@ class TestSummarizeLigongStats(unittest.TestCase):
         self.assertEqual(by_model["m1"]["estimated_context_tokens"], 64030)
         self.assertEqual(by_model["m2"]["tasks"], 1)
         self.assertEqual(by_model["m2"]["estimated_context_tokens"], 30)
+
+    def test_saved_tokens_and_by_repo_aggregation(self) -> None:
+        entries = [
+            {
+                "status": "completed",
+                "model": "m",
+                "repo_name": "alpha",
+                "turns_completed": 3,
+                "estimated_saved_tokens": 1200,
+                "worker_tokens_est": 5000,
+            },
+            {
+                "status": "failed",
+                "model": "m",
+                "repo_name": "alpha",
+                "turns_completed": 1,
+                "estimated_saved_tokens": 100,
+                "worker_tokens_est": 700,
+            },
+            {
+                "status": "completed",
+                "model": "m",
+                "repo_name": "beta",
+                "turns_completed": 2,
+                "estimated_saved_tokens": 5000,
+                "worker_tokens_est": 9000,
+            },
+            {
+                "status": "completed",
+                "model": "m",
+                "repo_name": "gamma",
+                "turns_completed": 1,
+                "estimated_saved_tokens": 1300,
+                "worker_tokens_est": 4000,
+            },
+            {
+                "status": "completed",
+                "model": "m",
+                "repo_name": "",
+                "turns_completed": 1,
+                "estimated_saved_tokens": 50,
+            },
+        ]
+        s = summarize_ligong_stats(entries)
+        self.assertEqual(s["total_saved_tokens"], 7650)
+        self.assertNotIn("", s["by_repo"])
+        # beta leads on saved tokens; alpha ties gamma on saved tokens and wins on task count.
+        self.assertEqual(list(s["by_repo"].keys()), ["beta", "alpha", "gamma"])
+        self.assertEqual(
+            s["by_repo"]["alpha"],
+            {
+                "tasks": 2,
+                "completed": 1,
+                "turns": 4,
+                "saved_tokens": 1300,
+                "worker_tokens_est": 5700,
+            },
+        )
+        self.assertEqual(
+            s["by_repo"]["beta"],
+            {
+                "tasks": 1,
+                "completed": 1,
+                "turns": 2,
+                "saved_tokens": 5000,
+                "worker_tokens_est": 9000,
+            },
+        )
+
+        text = format_stats_report(s)
+        self.assertIn("Top Repos", text)
+        self.assertIn("7,650", text)
+        self.assertIn("alpha", text)
+        self.assertIn("beta", text)
+        self.assertIn("gamma", text)
+        self.assertLess(text.index("beta"), text.index("alpha"))
+
+        empty_text = format_stats_report(summarize_ligong_stats([]))
+        self.assertNotIn("Top Repos", empty_text)
+
+    def test_publish_records_repo_name_and_saved_tokens(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            stats_file = Path(d) / "stats.jsonl"
+            rec = TaskRecord(
+                task_id="q-enrich",
+                prompt="p",
+                repo_dir="/tmp/my-repo",
+                exec_cwd="/tmp/my-repo",
+                status="running",
+                context_usage_ratio=0.25,
+            )
+            rec.result = "done"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "LIGONG_STATS_FILE": str(stats_file),
+                    "LIGONG_DISABLE_BRAIN_CONTEXT": "1",
+                },
+            ):
+                _publish(rec, "completed")
+            entries = load_stats(stats_file=stats_file)
+            self.assertEqual(len(entries), 1)
+            entry = entries[0]
+            self.assertEqual(entry["repo_name"], "my-repo")
+            self.assertEqual(entry["worker_tokens_est"], 32000)
+            self.assertGreater(entry["estimated_saved_tokens"], 0)
+            self.assertIsNotNone(entry["estimated_saving_pct"])
 
 
 class TestSummarizeBrainTranscripts(unittest.TestCase):

@@ -332,7 +332,9 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "estimated_prompt_tokens": 0,
         "estimated_output_tokens": 0,
         "estimated_context_tokens": 0,
+        "total_saved_tokens": 0,
         "by_model": {},
+        "by_repo": {},
     }
 
     for entry in entries:
@@ -355,6 +357,8 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         estimated_output = int(entry.get("estimated_output_tokens") or 0)
         tool_calls = int(entry.get("tool_calls_completed") or 0)
         ratio = float(entry.get("context_usage_ratio") or 0.0)
+        saved_tokens = int(entry.get("estimated_saved_tokens") or 0)
+        worker_tokens_est = int(entry.get("worker_tokens_est") or 0)
         if ratio > 0:
             estimated_context = max(
                 int(ratio * CONTEXT_WINDOW_TOKENS),
@@ -376,6 +380,7 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         summary["estimated_prompt_tokens"] += estimated_prompt
         summary["estimated_output_tokens"] += estimated_output
         summary["estimated_context_tokens"] += estimated_context
+        summary["total_saved_tokens"] += saved_tokens
 
         model = str(entry.get("model") or "unknown")
         bucket = summary["by_model"].setdefault(
@@ -392,9 +397,35 @@ def summarize_ligong_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
         bucket["duration_seconds"] += duration
         bucket["estimated_context_tokens"] += estimated_context
 
+        repo_name = str(entry.get("repo_name") or "").strip()
+        if repo_name:
+            repo_bucket = summary["by_repo"].setdefault(
+                repo_name,
+                {
+                    "tasks": 0,
+                    "completed": 0,
+                    "turns": 0,
+                    "saved_tokens": 0,
+                    "worker_tokens_est": 0,
+                },
+            )
+            repo_bucket["tasks"] += 1
+            if status == "completed":
+                repo_bucket["completed"] += 1
+            repo_bucket["turns"] += turns
+            repo_bucket["saved_tokens"] += saved_tokens
+            repo_bucket["worker_tokens_est"] += worker_tokens_est
+
     summary["total_duration_seconds"] = round(summary["total_duration_seconds"], 2)
     for bucket in summary["by_model"].values():
         bucket["duration_seconds"] = round(bucket["duration_seconds"], 2)
+    summary["by_repo"] = dict(
+        sorted(
+            summary["by_repo"].items(),
+            key=lambda item: (item[1]["saved_tokens"], item[1]["tasks"]),
+            reverse=True,
+        )
+    )
     return summary
 
 
@@ -587,6 +618,9 @@ def format_stats_report(
     lines.append(
         f"    Estimated context  : {ligong_summary.get('estimated_context_tokens', 0):,}"
     )
+    lines.append(
+        f"    Estimated saved    : {ligong_summary.get('total_saved_tokens', 0):,}"
+    )
     lines.append("-" * 62)
     by_model = ligong_summary.get("by_model") or {}
     if by_model:
@@ -602,6 +636,25 @@ def format_stats_report(
             )
     else:
         lines.append("  Per-model breakdown  : (no tasks recorded)")
+
+    by_repo = ligong_summary.get("by_repo") or {}
+    if by_repo:
+        lines.append("-" * 62)
+        lines.append("  Top Repos")
+        lines.append(
+            f"    {'Repo':<24} {'Tasks':>6} {'Done':>5} {'Turns':>7} "
+            f"{'Saved':>12} {'Worker':>12}"
+        )
+        for repo, bucket in sorted(
+            by_repo.items(),
+            key=lambda item: (item[1].get("saved_tokens", 0), item[1].get("tasks", 0)),
+            reverse=True,
+        ):
+            lines.append(
+                f"    {repo:<24} {bucket.get('tasks', 0):>6} {bucket.get('completed', 0):>5} "
+                f"{bucket.get('turns', 0):>7} {bucket.get('saved_tokens', 0):>12,} "
+                f"{bucket.get('worker_tokens_est', 0):>12,}"
+            )
 
     if brain_summary is not None:
         lines.append("=" * 62)
