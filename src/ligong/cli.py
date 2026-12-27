@@ -1293,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
     rules_sub = p_rules.add_subparsers(dest="rules_action")
     rules_sub.add_parser("list", help="List configured directory routing rules.")
     p_rules_add = rules_sub.add_parser("add", help="Add or update a directory routing rule.")
-    p_rules_add.add_argument("path", help="Directory path prefix or plain directory name (e.g. learnspace).")
+    p_rules_add.add_argument("path", help="Directory path prefix or plain directory name (e.g. personal).")
     p_rules_add.add_argument("action", choices=list(VALID_PATH_RULE_ACTIONS), help="Rule action.")
     p_rules_remove = rules_sub.add_parser("remove", help="Remove a directory routing rule.")
     p_rules_remove.add_argument("path", help="Rule path or directory name to remove.")

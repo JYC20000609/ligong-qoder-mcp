@@ -528,7 +528,7 @@ class TestHooks(unittest.TestCase):
                     {
                         "enabled": True,
                         "path_rules": [
-                            {"path": "learnspace", "action": "disable"},
+                            {"path": "personal", "action": "disable"},
                             {"path": "/work/secret", "action": "disable"},
                         ],
                     }
@@ -549,7 +549,7 @@ class TestHooks(unittest.TestCase):
                 }
 
             # Matching component / path rules silence PreToolUse (allow instead of deny)
-            for excluded_cwd in ("/work/learnspace/app", "/work/secret/sub"):
+            for excluded_cwd in ("/work/personal/app", "/work/secret/sub"):
                 self.assertEqual(
                     dispatch_hook_payload(_subagent_payload(excluded_cwd), home_dir=home, env={}),
                     {"decision": "allow"},
@@ -590,7 +590,7 @@ class TestHooks(unittest.TestCase):
             # Disable rule keeps PreInvocation silent for matching cwd
             self.assertEqual(
                 dispatch_hook_payload(
-                    _invocation_payload("/work/learnspace/app", "art_disabled"),
+                    _invocation_payload("/work/personal/app", "art_disabled"),
                     home_dir=home,
                     env={},
                 ),

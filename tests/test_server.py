@@ -218,15 +218,15 @@ class TestQoderMcpServer(unittest.TestCase):
             rules = [
                 {"path": str(base), "action": "codex"},
                 {"path": str(nested), "action": "qoder"},
-                {"path": "LearnSpace", "action": "codex"},
+                {"path": "Personal", "action": "codex"},
             ]
             self.assertEqual(match_path_rule(deeper, rules), {"path": str(nested), "action": "qoder"})
             self.assertEqual(match_path_rule(base, rules), {"path": str(base), "action": "codex"})
             self.assertIsNone(match_path_rule(root / "other", rules))
             self.assertEqual(
-                match_path_rule(root / "LearnSpace" / "app", rules)["action"], "codex"
+                match_path_rule(root / "Personal" / "app", rules)["action"], "codex"
             )
-            self.assertEqual(match_path_rule(root / "learnspace", rules)["action"], "codex")
+            self.assertEqual(match_path_rule(root / "personal", rules)["action"], "codex")
 
     def test_cli_rules_add_list_remove_and_preserves_state_keys(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -249,19 +249,19 @@ class TestQoderMcpServer(unittest.TestCase):
                 self.assertEqual(listed["state_file"], str(state_file))
                 self.assertEqual(listed["path_rules"], [])
 
-                added = invoke(["rules", "add", "learnspace", "disable"])
+                added = invoke(["rules", "add", "personal", "disable"])
                 self.assertEqual(
-                    added["path_rules"], [{"path": "learnspace", "action": "disable"}]
+                    added["path_rules"], [{"path": "personal", "action": "disable"}]
                 )
                 added2 = invoke(["rules", "add", "/work/app", "codex"])
                 self.assertIn(
                     {"path": "/work/app", "action": "codex"}, added2["path_rules"]
                 )
-                updated = invoke(["rules", "add", "learnspace", "qoder"])
+                updated = invoke(["rules", "add", "personal", "qoder"])
                 self.assertEqual(
                     updated["path_rules"],
                     [
-                        {"path": "learnspace", "action": "qoder"},
+                        {"path": "personal", "action": "qoder"},
                         {"path": "/work/app", "action": "codex"},
                     ],
                 )
@@ -269,7 +269,7 @@ class TestQoderMcpServer(unittest.TestCase):
                 listed2 = invoke(["rules", "list"])
                 self.assertEqual(len(listed2["path_rules"]), 2)
 
-                removed = invoke(["rules", "remove", "learnspace"])
+                removed = invoke(["rules", "remove", "personal"])
                 self.assertEqual(
                     removed["path_rules"], [{"path": "/work/app", "action": "codex"}]
                 )
