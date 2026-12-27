@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .config import match_path_rule
+
 # Debounced thresholds for PreInvocation agent-usage-reminder (profile-aware).
 EDIT_REMINDER_THRESHOLD = 3
 EXPLORE_REMINDER_THRESHOLD = 5
@@ -171,6 +173,10 @@ def is_excluded_workspace(
     if env_map.get("LIGONG_ACTIVE_WORKER", "").strip():
         return True
     if not is_globally_enabled(home_dir=home_dir, env=env_map):
+        return True
+
+    path_rule = match_path_rule(cwd, home_dir=home_dir, env=env_map)
+    if path_rule and path_rule.get("action") == "disable":
         return True
 
     patterns: list[str] = []

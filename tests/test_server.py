@@ -1,8 +1,16 @@
+import asyncio
+import json
 import os
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
 from unittest import mock
 
-from ligong.cli import build_parser
+from ligong import cli as cli_module
+from ligong.cli import build_parser, main
+from ligong.config import match_path_rule
 from ligong.server import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_REASONING_EFFORT_FALLBACK,
@@ -200,6 +208,125 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertEqual(mode_args.command, "mode")
         self.assertEqual(mode_args.target, "toggle")
         self.assertEqual(st_none.brain, "all")
+
+    def test_match_path_rule_longest_prefix_and_component(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            base = root / "work"
+            nested = base / "proj"
+            deeper = nested / "src"
+            rules = [
+                {"path": str(base), "action": "codex"},
+                {"path": str(nested), "action": "qoder"},
+                {"path": "LearnSpace", "action": "codex"},
+            ]
+            self.assertEqual(match_path_rule(deeper, rules), {"path": str(nested), "action": "qoder"})
+            self.assertEqual(match_path_rule(base, rules), {"path": str(base), "action": "codex"})
+            self.assertIsNone(match_path_rule(root / "other", rules))
+            self.assertEqual(
+                match_path_rule(root / "LearnSpace" / "app", rules)["action"], "codex"
+            )
+            self.assertEqual(match_path_rule(root / "learnspace", rules)["action"], "codex")
+
+    def test_cli_rules_add_list_remove_and_preserves_state_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            state_file = Path(d) / "state.json"
+            state_file.write_text(
+                json.dumps({"enabled": True, "profile": "eco", "default_model": "X"}),
+                encoding="utf-8",
+            )
+
+            def invoke(argv: list[str]) -> dict:
+                buf = StringIO()
+                with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+                    main(argv)
+                self.assertEqual(cm.exception.code, 0)
+                return json.loads(buf.getvalue())
+
+            with mock.patch.dict(os.environ, {"LIGONG_STATE_FILE": str(state_file)}, clear=False):
+                listed = invoke(["rules"])
+                self.assertTrue(listed["ok"])
+                self.assertEqual(listed["state_file"], str(state_file))
+                self.assertEqual(listed["path_rules"], [])
+
+                added = invoke(["rules", "add", "learnspace", "disable"])
+                self.assertEqual(
+                    added["path_rules"], [{"path": "learnspace", "action": "disable"}]
+                )
+                added2 = invoke(["rules", "add", "/work/app", "codex"])
+                self.assertIn(
+                    {"path": "/work/app", "action": "codex"}, added2["path_rules"]
+                )
+                updated = invoke(["rules", "add", "learnspace", "qoder"])
+                self.assertEqual(
+                    updated["path_rules"],
+                    [
+                        {"path": "learnspace", "action": "qoder"},
+                        {"path": "/work/app", "action": "codex"},
+                    ],
+                )
+
+                listed2 = invoke(["rules", "list"])
+                self.assertEqual(len(listed2["path_rules"]), 2)
+
+                removed = invoke(["rules", "remove", "learnspace"])
+                self.assertEqual(
+                    removed["path_rules"], [{"path": "/work/app", "action": "codex"}]
+                )
+
+            stored = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertTrue(stored["enabled"])
+            self.assertEqual(stored["profile"], "eco")
+            self.assertEqual(stored["default_model"], "X")
+            self.assertEqual(stored["path_rules"], [{"path": "/work/app", "action": "codex"}])
+
+    def test_cli_run_auto_routes_backend_from_path_rule_and_explicit_flag_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            repo = root / "repo"
+            repo.mkdir()
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps({"path_rules": [{"path": str(repo), "action": "codex"}]}),
+                encoding="utf-8",
+            )
+
+            class _FakeRecord:
+                task_id = "q-test"
+                status = "completed"
+
+                def to_full_dict(self) -> dict:
+                    return {"ok": True, "status": "completed"}
+
+            parser = build_parser()
+
+            def run_and_capture(argv: list[str]) -> dict:
+                args = parser.parse_args(argv)
+                buf = StringIO()
+                with (
+                    mock.patch.dict(
+                        os.environ, {"LIGONG_STATE_FILE": str(state_file)}, clear=False
+                    ),
+                    mock.patch.object(cli_module, "check_recursion_guard", return_value=None),
+                    mock.patch.object(
+                        cli_module,
+                        "_prepare_task_record",
+                        mock.AsyncMock(return_value=_FakeRecord()),
+                    ) as prepare,
+                    mock.patch.object(cli_module, "_execute_task", mock.AsyncMock()),
+                    redirect_stdout(buf),
+                ):
+                    rc = asyncio.run(cli_module._cmd_run(args))
+                self.assertEqual(rc, 0)
+                return prepare.await_args.kwargs
+
+            routed = run_and_capture(["run", "--cwd", str(repo), "fix bug"])
+            self.assertEqual(routed["backend"], "codex")
+
+            overridden = run_and_capture(
+                ["run", "--cwd", str(repo), "-b", "qoder", "fix bug"]
+            )
+            self.assertEqual(overridden["backend"], "qoder")
 
 
 if __name__ == "__main__":
