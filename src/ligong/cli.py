@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -28,13 +29,19 @@ from .config import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_NO_EDIT_SPIN_TURNS,
     DEFAULT_REASONING_EFFORT_FALLBACK,
+    VALID_PATH_RULE_ACTIONS,
     _resolve_idle_timeout,
     _resolve_max_runtime,
     _resolve_max_turns,
     _resolve_no_edit_turns,
     _resolve_qoder_bin,
     check_recursion_guard,
+    get_state_file_path,
+    match_path_rule,
+    read_path_rules,
+    remove_path_rule,
     trace_enabled,
+    upsert_path_rule,
 )
 from .git_ops import merge_worktree_branch, remove_worktree, run_simple_cmd
 from .hooks import run_stdio_hook
@@ -60,7 +67,13 @@ from .server import (
     list_qoder_models,
     review_qoder_worktree,
 )
-from .setup import get_global_mode, set_global_mode, set_worker_preferences, setup_brain
+from .setup import (
+    get_global_mode,
+    set_global_mode,
+    set_worker_preferences,
+    setup_brain,
+    setup_vscode_extension,
+)
 from .stats import (
     format_offload_summary,
     format_stats_report,
@@ -129,6 +142,16 @@ def _is_quiet(args: argparse.Namespace) -> bool:
     return os.environ.get("LIGONG_QUIET", "").strip().lower() in ("1", "true", "yes")
 
 
+def _resolve_rule_backend(backend: str | None, cwd: str | Path | None) -> str | None:
+    """Apply directory-level policy only when `-b/--backend` was not explicitly passed."""
+    if backend is not None:
+        return backend
+    rule = match_path_rule(cwd)
+    if rule and rule.get("action") in ("codex", "qoder"):
+        return str(rule["action"])
+    return None
+
+
 def _stderr_event_printer(event: dict[str, Any]) -> None:
     print(format_event_line(event), file=sys.stderr, flush=True)
 
@@ -171,7 +194,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         model=args.model,
         reasoning_effort=args.reasoning_effort,
         permission_mode=args.permission_mode,
-        backend=args.backend,
+        backend=_resolve_rule_backend(args.backend, args.cwd),
     )
     await _execute_task(
         record,
@@ -213,7 +236,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     job_dir = get_job_dir(task_id).resolve()
     job_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
 
-    backend_name = resolve_backend_name(args.backend)
+    backend_name = resolve_backend_name(_resolve_rule_backend(args.backend, args.cwd))
     backend_impl = get_backend(backend_name)
     effective_model = backend_impl.resolve_model(args.model)
     effective_effort = backend_impl.resolve_reasoning_effort(args.reasoning_effort)
@@ -574,6 +597,8 @@ async def _run_one_batch_item(
         perm_mode = args.permission_mode if raw_perm is None else raw_perm
         raw_backend = item.get("backend")
         item_backend = args.backend if raw_backend is None else raw_backend
+        if item_backend is None:
+            item_backend = _resolve_rule_backend(None, cwd)
         record = await _prepare_task_record(
             prompt,
             cwd,
@@ -913,14 +938,48 @@ async def _cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _cmd_setup(args: argparse.Namespace) -> int:
+async def _cmd_rules(args: argparse.Namespace) -> int:
+    action = getattr(args, "rules_action", None) or "list"
+    state_file = get_state_file_path()
+    if action == "add":
+        rules = upsert_path_rule(args.path, args.action)
+    elif action == "remove":
+        _removed, rules = remove_path_rule(args.path)
+    else:
+        rules = read_path_rules()
+    _print_json({"ok": True, "state_file": str(state_file), "path_rules": rules})
+    return 0
+
+
+def _callable_accepts_kwarg(func: Any, name: str) -> bool:
     try:
-        result = setup_brain(
-            args.brain,
-            with_mcp=args.with_mcp,
-            with_hooks=not getattr(args, "no_hooks", False),
-            dry_run=args.dry_run,
-        )
+        return name in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+async def _cmd_setup(args: argparse.Namespace) -> int:
+    dev = bool(getattr(args, "dev", False))
+    vscode_accepts_dev = _callable_accepts_kwarg(setup_vscode_extension, "dev")
+    brain_accepts_dev = _callable_accepts_kwarg(setup_brain, "dev")
+    try:
+        if args.brain == "vscode" and vscode_accepts_dev and not brain_accepts_dev:
+            result = setup_vscode_extension(dry_run=args.dry_run, dev=dev)
+        elif vscode_accepts_dev and brain_accepts_dev:
+            result = setup_brain(
+                args.brain,
+                with_mcp=args.with_mcp,
+                with_hooks=not getattr(args, "no_hooks", False),
+                dry_run=args.dry_run,
+                dev=dev,
+            )
+        else:
+            result = setup_brain(
+                args.brain,
+                with_mcp=args.with_mcp,
+                with_hooks=not getattr(args, "no_hooks", False),
+                dry_run=args.dry_run,
+            )
     except ValueError as exc:
         _print_json({"ok": False, "error": str(exc)})
         return 2
@@ -1220,6 +1279,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip installing runtime lifecycle hooks (antigravity).",
     )
     p_setup.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
+    p_setup.add_argument(
+        "--dev",
+        action="store_true",
+        help="Symlink local vscode-ligong/ directly for dev hot-reload (vscode target only).",
+    )
+
+    # ligong rules (per-directory routing policy)
+    p_rules = sub.add_parser(
+        "rules",
+        help="Inspect or edit directory-level routing rules (`disable` / `codex` / `qoder`).",
+    )
+    rules_sub = p_rules.add_subparsers(dest="rules_action")
+    rules_sub.add_parser("list", help="List configured directory routing rules.")
+    p_rules_add = rules_sub.add_parser("add", help="Add or update a directory routing rule.")
+    p_rules_add.add_argument("path", help="Directory path prefix or plain directory name (e.g. learnspace).")
+    p_rules_add.add_argument("action", choices=list(VALID_PATH_RULE_ACTIONS), help="Rule action.")
+    p_rules_remove = rules_sub.add_parser("remove", help="Remove a directory routing rule.")
+    p_rules_remove.add_argument("path", help="Rule path or directory name to remove.")
 
     # ligong on / off / mode (global switch)
     p_on = sub.add_parser(
@@ -1287,6 +1364,7 @@ def main(argv: list[str] | None = None) -> None:
         "doctor": _cmd_doctor,
         "stats": _cmd_stats,
         "setup": _cmd_setup,
+        "rules": _cmd_rules,
         "on": _cmd_on,
         "off": _cmd_off,
         "mode": _cmd_mode,

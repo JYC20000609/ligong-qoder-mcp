@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,8 @@ VALID_PERMISSION_MODES = {
     "dont_ask",
     "auto",
 }
+
+VALID_PATH_RULE_ACTIONS = ("disable", "codex", "qoder")
 
 
 def _resolve_qoder_bin() -> str:
@@ -80,6 +83,180 @@ def read_persisted_preferences(
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def read_path_rules(
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """Return validated per-directory routing rules from `state.json`."""
+    prefs = read_persisted_preferences(home_dir=home_dir, env=env)
+    raw = prefs.get("path_rules")
+    if not isinstance(raw, list):
+        return []
+    rules: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        raw_path = item.get("path")
+        raw_action = item.get("action")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        if not isinstance(raw_action, str):
+            continue
+        action = raw_action.strip().lower()
+        if action not in VALID_PATH_RULE_ACTIONS:
+            continue
+        rules.append({"path": raw_path.strip(), "action": action})
+    return rules
+
+
+def _is_path_like_pattern(pattern: str) -> bool:
+    return "/" in pattern or pattern.startswith("~")
+
+
+def _normalize_path_pattern(pattern: str) -> str:
+    clean = pattern.strip()
+    if len(clean) > 1:
+        stripped = clean.rstrip("/")
+        clean = stripped or "/"
+    return clean
+
+
+def _path_patterns_equal(left: str, right: str) -> bool:
+    norm_left = _normalize_path_pattern(left)
+    norm_right = _normalize_path_pattern(right)
+    if _is_path_like_pattern(norm_left) and _is_path_like_pattern(norm_right):
+        return norm_left == norm_right
+    return norm_left.casefold() == norm_right.casefold()
+
+
+def match_path_rule(
+    cwd: str | Path | None,
+    rules: list[dict[str, str]] | None = None,
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, str] | None:
+    """Return the best matching path rule for `cwd` (longest path prefix, else component name)."""
+    if cwd is None or not str(cwd).strip():
+        return None
+    try:
+        cwd_path = Path(cwd).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    if rules is None:
+        rules = read_path_rules(home_dir=home_dir, env=env)
+    cwd_components = {part.casefold() for part in cwd_path.parts if part not in ("", "/")}
+    best_rule: dict[str, str] | None = None
+    best_score: tuple[int, int] | None = None
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        raw_path = rule.get("path")
+        raw_action = rule.get("action")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        if not isinstance(raw_action, str):
+            continue
+        action = raw_action.strip().lower()
+        if action not in VALID_PATH_RULE_ACTIONS:
+            continue
+        pattern = _normalize_path_pattern(raw_path)
+        if _is_path_like_pattern(pattern):
+            try:
+                rule_path = Path(pattern).expanduser().resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not (cwd_path == rule_path or cwd_path.is_relative_to(rule_path)):
+                continue
+            score = (1, len(str(rule_path)))
+        else:
+            if pattern.casefold() not in cwd_components:
+                continue
+            score = (0, len(pattern))
+        if best_score is None or score > best_score:
+            best_score = score
+            best_rule = dict(rule)
+            best_rule["path"] = pattern
+            best_rule["action"] = action
+    return best_rule
+
+
+def _atomic_write_state_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as fh:
+            tmp_path = Path(fh.name)
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+        tmp_path.replace(path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def upsert_path_rule(
+    path_pattern: str,
+    action: str,
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """Add or update a per-directory routing rule while preserving all other state keys."""
+    if not isinstance(path_pattern, str) or not path_pattern.strip():
+        raise ValueError("path_pattern must be a non-empty string")
+    if not isinstance(action, str):
+        raise TypeError(
+            f"Invalid path rule action {action!r}; expected one of: {', '.join(VALID_PATH_RULE_ACTIONS)}"
+        )
+    action_norm = action.strip().lower()
+    if action_norm not in VALID_PATH_RULE_ACTIONS:
+        raise ValueError(
+            f"Invalid path rule action {action!r}; expected one of: {', '.join(VALID_PATH_RULE_ACTIONS)}"
+        )
+    normalized_path = _normalize_path_pattern(path_pattern)
+    state = dict(read_persisted_preferences(home_dir=home_dir, env=env))
+    existing = read_path_rules(home_dir=home_dir, env=env)
+    updated: list[dict[str, str]] = []
+    replaced = False
+    for rule in existing:
+        if not replaced and _path_patterns_equal(rule["path"], normalized_path):
+            updated.append({"path": normalized_path, "action": action_norm})
+            replaced = True
+        else:
+            updated.append(rule)
+    if not replaced:
+        updated.append({"path": normalized_path, "action": action_norm})
+    state["path_rules"] = updated
+    state_path = get_state_file_path(home_dir=home_dir, env=env)
+    _atomic_write_state_json(state_path, state)
+    return updated
+
+
+def remove_path_rule(
+    path_pattern: str,
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, list[dict[str, str]]]:
+    """Remove a per-directory routing rule; returns (removed, remaining_rules)."""
+    if not isinstance(path_pattern, str) or not path_pattern.strip():
+        raise ValueError("path_pattern must be a non-empty string")
+    existing = read_path_rules(home_dir=home_dir, env=env)
+    remaining = [r for r in existing if not _path_patterns_equal(r["path"], path_pattern)]
+    if len(remaining) == len(existing):
+        return False, existing
+    state = dict(read_persisted_preferences(home_dir=home_dir, env=env))
+    state["path_rules"] = remaining
+    state_path = get_state_file_path(home_dir=home_dir, env=env)
+    _atomic_write_state_json(state_path, state)
+    return True, remaining
 
 
 def _resolve_model(model: str | None) -> str | None:
