@@ -1004,7 +1004,7 @@ function buildStudioHtml(nonce) {
         <div class="row-item">
           <div class="row-main" data-progress="\${esc(j.progressFile)}">
             <div class="row-title"><span class="status-dot amber"></span><span class="mono">\${esc(j.branch)}</span></div>
-            <div class="row-sub">\${esc(j.taskId)} · \${esc(j.model)} · \${j.turns} 步</div>
+            <div class="row-sub">\${esc(j.taskId)} · \${esc(j.model)} · \${j.turns} 步\${j.sharedWorktreeCount > 1 ? ' · ' + j.sharedWorktreeCount + ' 单共用' : ''}</div>
           </div>
           <div class="btn-pair">
             <button class="ghost-btn primary" data-merge="\${esc(j.taskId)}">合并</button>

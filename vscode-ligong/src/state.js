@@ -619,6 +619,38 @@ function readSnapshot(opts = {}) {
     }
   }
 
+  const activeWorktrees = new Set();
+  for (const j of activeJobs) {
+    if (j.worktreePath) activeWorktrees.add(path.resolve(j.worktreePath));
+  }
+
+  const pendingGroups = new Map();
+  for (let idx = 0; idx < recentJobs.length; idx += 1) {
+    const j = recentJobs[idx];
+    if (!j.hasPendingWorktree || !j.worktreePath) continue;
+    const wtKey = path.resolve(j.worktreePath);
+    if (!pendingGroups.has(wtKey)) pendingGroups.set(wtKey, []);
+    pendingGroups.get(wtKey).push({ idx, job: j });
+  }
+  for (const [wtKey, group] of pendingGroups) {
+    if (activeWorktrees.has(wtKey)) {
+      for (const { job } of group) job.hasPendingWorktree = false;
+      continue;
+    }
+    let rep = group[0];
+    for (const item of group) {
+      if ((item.job.startedAt || 0) > (rep.job.startedAt || 0)) rep = item;
+    }
+    for (const { job } of group) {
+      if (job === rep.job) {
+        job.hasPendingWorktree = true;
+        if (group.length > 1) job.sharedWorktreeCount = group.length;
+      } else {
+        job.hasPendingWorktree = false;
+      }
+    }
+  }
+
   const ledger = readStatsLedger(statsFile, opts.nowDate || new Date());
 
   const streamTargetId = opts.streamTaskId

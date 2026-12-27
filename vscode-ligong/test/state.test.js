@@ -218,6 +218,89 @@ test("flicker-free active status item & tooltip signature ignores per-second tic
   }
 });
 
+test("pending worktree entries dedupe shared worktrees and hide while occupied by an active job", () => {
+  const sb = makeSandbox();
+  try {
+    const baseSec = 1_800_000_000;
+    const repoDir = path.join(sb.root, "repo");
+    const sharedWt = path.join(sb.root, "wt-shared");
+    const idleWt = path.join(sb.root, "wt-idle");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(sharedWt, { recursive: true });
+    fs.mkdirSync(idleWt, { recursive: true });
+
+    const writeFinishedJob = (taskId, startedAt, worktreePath, branch) => {
+      const jobDir = path.join(sb.runsDir, taskId);
+      fs.mkdirSync(jobDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jobDir, "meta.json"),
+        JSON.stringify({
+          task_id: taskId,
+          label: taskId,
+          status: "completed",
+          model: "Auto",
+          turns_completed: 5,
+          started_at: startedAt,
+          finished_at: startedAt + 30,
+          worktree_path: worktreePath,
+          repo_dir: repoDir,
+          branch,
+        }),
+        "utf8"
+      );
+    };
+
+    writeFinishedJob("q-wt-old", baseSec, sharedWt, "feat/shared");
+    writeFinishedJob("q-wt-mid", baseSec + 100, sharedWt, "feat/shared");
+    writeFinishedJob("q-wt-new", baseSec + 200, sharedWt, "feat/shared");
+    writeFinishedJob("q-wt-idle", baseSec + 50, idleWt, "feat/idle");
+
+    let snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec + 500 });
+    assert.equal(snap.recentJobs.length, 4);
+    const pendingShared = snap.recentJobs.filter(
+      (j) => j.worktreePath === sharedWt && j.hasPendingWorktree
+    );
+    assert.equal(pendingShared.length, 1);
+    assert.equal(pendingShared[0].taskId, "q-wt-new");
+    assert.equal(pendingShared[0].sharedWorktreeCount, 3);
+    const idleJob = snap.recentJobs.find((j) => j.taskId === "q-wt-idle");
+    assert.equal(idleJob.hasPendingWorktree, true);
+
+    const activeId = "q-wt-live";
+    const activeDir = path.join(sb.runsDir, activeId);
+    fs.mkdirSync(activeDir, { recursive: true });
+    fs.writeFileSync(path.join(sb.runsDir, ".active", activeId), "", "utf8");
+    fs.writeFileSync(
+      path.join(activeDir, "meta.json"),
+      JSON.stringify({
+        task_id: activeId,
+        label: activeId,
+        status: "running",
+        model: "Auto",
+        turns_completed: 2,
+        started_at: baseSec + 300,
+        pid: process.pid,
+        worktree_path: sharedWt,
+        repo_dir: repoDir,
+        branch: "feat/shared",
+      }),
+      "utf8"
+    );
+
+    snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec + 600 });
+    assert.equal(snap.activeJobs.length, 1);
+    const sharedJobs = snap.recentJobs.filter((j) => j.worktreePath === sharedWt);
+    assert.equal(sharedJobs.length, 3);
+    for (const j of sharedJobs) {
+      assert.equal(j.hasPendingWorktree, false);
+    }
+    const idleAfter = snap.recentJobs.find((j) => j.taskId === "q-wt-idle");
+    assert.equal(idleAfter.hasPendingWorktree, true);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
 test("minimalist console HTML contains zero chunibyo copy and extension spawns zero terminals", () => {
   assert.equal(formatTokenShort(38420), "38.4k");
   assert.equal(formatDurationShort(125), "2m5s");
