@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from .config import (
     _resolve_qoder_bin,
     _resolve_reasoning_effort,
     check_recursion_guard,
+    match_path_rule,
     trace_enabled,
 )
 from .engine import run_process
@@ -36,6 +38,7 @@ from .git_ops import (
     direct_baseline,
     finish_review,
     merge_worktree_branch,
+    resolve_managed_repo_dir,
     review_worktree,
     snapshot,
 )
@@ -113,6 +116,19 @@ MAX_SAFE_WAIT_SECONDS = 150
 def _publish(record: TaskRecord, status: str) -> None:
     record.finished_at = time.time()
     record.status = status
+    full_payload = record.to_full_dict()
+    result_path = Path(record.result_file) if record.result_file else None
+    staged_path: Path | None = None
+    if result_path is not None:
+        staged_path = result_path.with_name(result_path.name + ".staged")
+        try:
+            atomic_write_json(staged_path, full_payload)
+        except OSError as exc:
+            staged_path = None
+            record.status = "failed"
+            record.error = f"Cannot persist task result: {exc}"
+            record.result_file = None
+            full_payload = record.to_full_dict()
     if record.progress_file:
         try:
             append_progress_footer(
@@ -135,12 +151,6 @@ def _publish(record: TaskRecord, status: str) -> None:
         },
     )
     _write_task_meta(record)
-    if record.job_dir:
-        try:
-            (Path(record.job_dir).parent / ".active" / record.task_id).unlink(missing_ok=True)
-        except OSError:
-            pass
-    full_payload = record.to_full_dict()
     usage = full_payload.get("usage") or {}
     try:
         record_task_stats(
@@ -169,13 +179,22 @@ def _publish(record: TaskRecord, status: str) -> None:
         )
     except OSError:
         pass
-    # Publish the completion file last. Waiters can immediately release their temporary directory.
-    if record.result_file:
+    if record.job_dir:
         try:
-            atomic_write_json(Path(record.result_file), full_payload)
+            (Path(record.job_dir).parent / ".active" / record.task_id).unlink(missing_ok=True)
+        except OSError:
+            pass
+    if staged_path is not None and result_path is not None:
+        try:
+            os.replace(staged_path, result_path)
         except OSError as exc:
-            record.error = f"Cannot persist task result: {exc}"
+            try:
+                staged_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             record.status = "failed"
+            record.error = f"Cannot persist task result: {exc}"
+            record.result_file = None
             _write_task_meta(record)
 
 
@@ -214,9 +233,11 @@ async def _execute_task(
     record.progress_file = record.progress_file or str(job_dir / "progress.md")
     record.events_file = record.events_file or str(job_dir / "events.jsonl")
     record.result_file = record.result_file or str(job_dir / "result.json")
+    status = "failed"
     async with AsyncExitStack() as stack:
-        status = "failed"
         managed = False
+        start_tree: str | None = None
+        incremental_diff = False
         baseline_ready = False
         try:
             job_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -244,6 +265,14 @@ async def _execute_task(
                         owner["path"],
                         owner["branch"],
                     )
+                    start_snap = await snapshot(record.worktree_path)
+                    start_tree = start_snap["tree"]
+                    prev_reviewed_tree = owner.get("reviewed_tree")
+                    if prev_reviewed_tree and start_tree == prev_reviewed_tree:
+                        record.diff_scope = "turn_incremental"
+                        incremental_diff = True
+                    else:
+                        record.diff_scope = "cumulative"
                     _write_task_meta(record)
                 else:
                     record.base_commit, record.preexisting = await direct_baseline(record.exec_cwd)
@@ -287,10 +316,11 @@ async def _execute_task(
             if baseline_ready:
                 review = await snapshot(record.worktree_path) if managed else None
                 record.review_tree = review["tree"] if review else None
+                diff_base = start_tree if managed and incremental_diff else record.base_commit
                 record.git_status, record.git_diff_stat, record.git_diff = await _collect_git_changes(
                     record.exec_cwd,
                     max_diff_chars=max_diff_chars,
-                    base=record.base_commit,
+                    base=diff_base,
                     tree=record.review_tree,
                     exclude=record.preexisting,
                 )
@@ -302,7 +332,7 @@ async def _execute_task(
             if status == "completed":
                 status = "failed"
             record.error = f"{record.error or ''} Git review failed: {exc}".strip()
-        _publish(record, status)
+    _publish(record, status)
 
 
 async def _prepare_task_record(
@@ -332,7 +362,13 @@ async def _prepare_task_record(
 
     if output_dir and not read_only:
         raise ValueError("--output-dir requires --read-only")
-    backend_name = resolve_backend_name(backend)
+    routing_cwd = await asyncio.to_thread(resolve_managed_repo_dir, str(cwd_path))
+    selected_backend = backend
+    if selected_backend is None:
+        rule = match_path_rule(routing_cwd)
+        if rule and rule.get("action") in ("codex", "qoder"):
+            selected_backend = str(rule["action"])
+    backend_name = resolve_backend_name(selected_backend)
     backend_impl = get_backend(backend_name)
     effective_model = backend_impl.resolve_model(model)
     effective_effort = backend_impl.resolve_reasoning_effort(reasoning_effort)

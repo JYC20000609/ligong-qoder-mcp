@@ -582,7 +582,14 @@ function activate(context) {
       const jobDir = path.join(runsDir, taskId);
       const result = readJson(path.join(jobDir, "result.json"));
       const meta = readJson(path.join(jobDir, "meta.json"));
+      const turnIncremental = Boolean(result && result.diff_scope === "turn_incremental");
       let diffText = result && typeof result.git_diff === "string" ? result.git_diff : "";
+      if (!diffText.trim() && turnIncremental) {
+        vscode.window.showInformationMessage(
+          "本轮无新增改动（查看累计变更请运行 ligong review）"
+        );
+        return;
+      }
       if (!diffText.trim() && meta && meta.worktree_path && meta.base_commit && fs.existsSync(meta.worktree_path)) {
         diffText = await new Promise((resolve) => {
           cp.execFile(

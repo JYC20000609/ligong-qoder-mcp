@@ -322,4 +322,10 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.match(extSrc, /ligong\.openDiff/);
   assert.doesNotMatch(extSrc, /createTerminal/);
+  assert.match(extSrc, /result\.diff_scope === "turn_incremental"/);
+  assert.match(extSrc, /本轮无新增改动（查看累计变更请运行 ligong review）/);
+  assert.match(
+    extSrc,
+    /if \(!diffText\.trim\(\) && turnIncremental\) \{[\s\S]*?showInformationMessage\([\s\S]*?return;\s*\}/
+  );
 });
