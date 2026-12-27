@@ -518,6 +518,96 @@ class TestHooks(unittest.TestCase):
             # Cooldown suppresses immediate next turn
             self.assertEqual(dispatch_hook_payload(p_huge, home_dir=root, env=env), {})
 
+    def test_path_rule_disable_silences_hooks_for_matching_cwd_only(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            state_file = home / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "path_rules": [
+                            {"path": "personal", "action": "disable"},
+                            {"path": "/work/secret", "action": "disable"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def _subagent_payload(cwd: str) -> dict:
+                return {
+                    "hookEventName": "PreToolUse",
+                    "cwd": cwd,
+                    "workspacePaths": [cwd],
+                    "toolCall": {
+                        "id": "t1",
+                        "name": "invoke_subagent",
+                        "args": {"TypeName": "research", "Prompt": "Search repo"},
+                    },
+                }
+
+            # Matching component / path rules silence PreToolUse (allow instead of deny)
+            for excluded_cwd in ("/work/personal/app", "/work/secret/sub"):
+                self.assertEqual(
+                    dispatch_hook_payload(_subagent_payload(excluded_cwd), home_dir=home, env={}),
+                    {"decision": "allow"},
+                )
+            # Unrelated directory still blocks built-in subagents
+            blocked = dispatch_hook_payload(
+                _subagent_payload("/work/normal/app"), home_dir=home, env={}
+            )
+            self.assertEqual(blocked.get("decision"), "deny")
+
+            transcript = home / "transcript.jsonl"
+            _write_transcript(
+                transcript,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Refactor"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "/work/a.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/b.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/c.py"}},
+                        ],
+                    },
+                ],
+            )
+
+            def _invocation_payload(cwd: str, artifact: str) -> dict:
+                return {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 1,
+                    "cwd": cwd,
+                    "workspacePaths": [cwd],
+                    "transcriptPath": str(transcript),
+                    "artifactDirectoryPath": str(home / artifact),
+                }
+
+            # Disable rule keeps PreInvocation silent for matching cwd
+            self.assertEqual(
+                dispatch_hook_payload(
+                    _invocation_payload("/work/personal/app", "art_disabled"),
+                    home_dir=home,
+                    env={},
+                ),
+                {},
+            )
+            # Other directories still receive the delegation nudge
+            nudged = dispatch_hook_payload(
+                _invocation_payload("/work/normal/app", "art_normal"),
+                home_dir=home,
+                env={},
+            )
+            self.assertIn("injectSteps", nudged)
+            self.assertIn(
+                "Ligong Agent-Usage Reminder",
+                nudged["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+
     def test_stdio_hook_fast_and_fails_open_on_invalid_json(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "ligong.hooks"],

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -29,16 +30,27 @@ from .config import (
     DEFAULT_NO_EDIT_SPIN_TURNS,
     DEFAULT_REASONING_EFFORT_FALLBACK,
     RECOMMENDED_QODER_VERSION,
+    VALID_PATH_RULE_ACTIONS,
     _resolve_idle_timeout,
     _resolve_max_runtime,
     _resolve_max_turns,
     _resolve_no_edit_turns,
     _resolve_qoder_bin,
     check_recursion_guard,
+    get_state_file_path,
+    match_path_rule,
     qoder_version_warning,
+    read_path_rules,
+    remove_path_rule,
     trace_enabled,
+    upsert_path_rule,
 )
-from .git_ops import merge_worktree_branch, remove_worktree, run_simple_cmd
+from .git_ops import (
+    merge_worktree_branch,
+    remove_worktree,
+    resolve_managed_repo_dir,
+    run_simple_cmd,
+)
 from .hooks import run_stdio_hook
 from .jobs import (
     active_jobs,
@@ -62,7 +74,13 @@ from .server import (
     list_qoder_models,
     review_qoder_worktree,
 )
-from .setup import get_global_mode, set_global_mode, set_worker_preferences, setup_brain
+from .setup import (
+    get_global_mode,
+    set_global_mode,
+    set_worker_preferences,
+    setup_brain,
+    setup_vscode_extension,
+)
 from .stats import (
     format_offload_summary,
     format_stats_report,
@@ -84,9 +102,30 @@ def _print_json(data: Any) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+DEFAULT_COMPACT_RESULT_CHARS = 16000
+
+
+def _compact_result_chars_limit() -> int:
+    raw = os.environ.get("LIGONG_MAX_RESULT_CHARS", "").strip()
+    if not raw:
+        return DEFAULT_COMPACT_RESULT_CHARS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_COMPACT_RESULT_CHARS
+
+
 def _compact_task_payload(data: dict[str, Any]) -> dict[str, Any]:
     """Drop null/empty noise fields from CLI stdout payloads without touching disk result.json."""
     out: dict[str, Any] = {}
+    result_limit = _compact_result_chars_limit()
+    result_truncated = False
+    raw_result_file = data.get("result_file")
+    has_result_file = (
+        isinstance(raw_result_file, str)
+        and bool(raw_result_file)
+        and Path(raw_result_file).is_file()
+    )
     for key, val in data.items():
         if val is None:
             continue
@@ -96,6 +135,35 @@ def _compact_task_payload(data: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "read_only" and val is False:
             continue
+        if key == "result_file":
+            if has_result_file:
+                out[key] = val
+            continue
+        if key == "result" and result_limit > 0:
+            serialized: str | None = None
+            orig_len = 0
+            if isinstance(val, str):
+                orig_len = len(val)
+                if orig_len > result_limit:
+                    serialized = val
+            elif isinstance(val, (dict, list)):
+                try:
+                    encoded = json.dumps(val, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    encoded = None
+                if encoded is not None and len(encoded) > result_limit:
+                    orig_len = len(encoded)
+                    serialized = encoded
+            if serialized is not None:
+                if has_result_file:
+                    location = f"full output ({orig_len} chars) saved in {raw_result_file}"
+                else:
+                    location = f"full output ({orig_len} chars) (not persisted to disk)"
+                out[key] = serialized[:result_limit] + (
+                    f"\n\n... [result truncated at {result_limit} chars; {location}]"
+                )
+                result_truncated = True
+                continue
         if key == "usage" and isinstance(val, dict):
             usage = {
                 uk: uv
@@ -107,6 +175,16 @@ def _compact_task_payload(data: dict[str, Any]) -> dict[str, Any]:
                 out[key] = usage
             continue
         out[key] = val
+    if result_truncated:
+        out["result_truncated"] = True
+    if (
+        result_limit > 0
+        and isinstance(out.get("error"), str)
+        and len(out["error"]) > result_limit
+    ):
+        out["error"] = out["error"][:result_limit] + (
+            f"... [error truncated at {result_limit} chars]"
+        )
     return out
 
 
@@ -129,6 +207,17 @@ def _is_quiet(args: argparse.Namespace) -> bool:
     if getattr(args, "quiet", False):
         return True
     return os.environ.get("LIGONG_QUIET", "").strip().lower() in ("1", "true", "yes")
+
+
+def _resolve_rule_backend(backend: str | None, cwd: str | Path | None) -> str | None:
+    """Apply directory-level policy only when `-b/--backend` was not explicitly passed."""
+    if backend is not None:
+        return backend
+    routing_cwd = resolve_managed_repo_dir(str(cwd)) if cwd is not None else None
+    rule = match_path_rule(routing_cwd)
+    if rule and rule.get("action") in ("codex", "qoder"):
+        return str(rule["action"])
+    return None
 
 
 def _stderr_event_printer(event: dict[str, Any]) -> None:
@@ -173,7 +262,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         model=args.model,
         reasoning_effort=args.reasoning_effort,
         permission_mode=args.permission_mode,
-        backend=args.backend,
+        backend=_resolve_rule_backend(args.backend, args.cwd),
     )
     await _execute_task(
         record,
@@ -215,7 +304,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     job_dir = get_job_dir(task_id).resolve()
     job_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
 
-    backend_name = resolve_backend_name(args.backend)
+    backend_name = resolve_backend_name(_resolve_rule_backend(args.backend, args.cwd))
     backend_impl = get_backend(backend_name)
     effective_model = backend_impl.resolve_model(args.model)
     effective_effort = backend_impl.resolve_reasoning_effort(args.reasoning_effort)
@@ -390,6 +479,32 @@ async def _cmd_status(args: argparse.Namespace) -> int:
     return 0 if info.get("ok") else 1
 
 
+_TERMINAL_JOB_STATUSES = ("completed", "failed", "timeout", "cancelled")
+
+
+def _meta_terminal_without_result(meta: dict[str, Any]) -> bool:
+    status = meta.get("status")
+    if status not in _TERMINAL_JOB_STATUSES:
+        return False
+    pid = meta.get("worker_pid") or meta.get("pid")
+    if not is_pid_alive(pid):
+        return True
+    return bool(meta.get("finished_at")) and status in ("failed", "timeout", "cancelled")
+
+
+def _meta_failure_payload(task_id: str, meta: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(meta)
+    payload["task_id"] = str(payload.get("task_id") or task_id)
+    status = payload.get("status") or "failed"
+    payload["status"] = status
+    payload["ok"] = False
+    payload["turns_completed"] = payload.get("turns_completed", 0)
+    if not payload.get("error"):
+        payload["error"] = f"Task ended with status={status} but result.json was not persisted"
+    payload.pop("result_file", None)
+    return payload
+
+
 async def _cmd_wait(args: argparse.Namespace) -> int:
     task_id = args.task_id
     wait_seconds = max(0, int(args.wait_seconds))
@@ -419,6 +534,18 @@ async def _cmd_wait(args: argparse.Namespace) -> int:
         if meta is None:
             _print_json({"ok": False, "error": f"Unknown job task_id: {task_id}"})
             return 2
+
+        if _meta_terminal_without_result(meta):
+            _drain_events()
+            result = read_job_result(task_id)
+            if result is not None:
+                _print_task_json(result, full_json=bool(getattr(args, "full_json", False)))
+                return 0 if result.get("status") == "completed" else 1
+            _print_task_json(
+                _meta_failure_payload(task_id, meta),
+                full_json=bool(getattr(args, "full_json", False)),
+            )
+            return 1
 
         pid = meta.get("worker_pid") or meta.get("pid")
         if pid and not is_pid_alive(pid):
@@ -467,6 +594,7 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
 
     offsets: dict[str, int] = {tid: 0 for tid in watched_ids}
     finished: set[str] = set()
+    failure_payloads: list[dict[str, Any]] = []
     printed_any = False
 
     def _job_done(tid: str) -> bool:
@@ -474,6 +602,8 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
             return True
         meta = read_job_meta(tid)
         if meta is None:
+            return True
+        if _meta_terminal_without_result(meta):
             return True
         pid = meta.get("worker_pid") or meta.get("pid")
         return bool(pid and not is_pid_alive(pid))
@@ -502,6 +632,10 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
                     for ev in evs2:
                         print(format_event_line(ev), flush=True)
                         printed_any = True
+                    if read_job_result(tid) is None:
+                        meta = read_job_meta(tid)
+                        if meta is not None and _meta_terminal_without_result(meta):
+                            failure_payloads.append(_meta_failure_payload(tid, meta))
                     finished.add(tid)
 
             if not follow or len(finished) >= len(watched_ids):
@@ -510,6 +644,10 @@ async def _cmd_watch(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return 0
 
+    if failure_payloads:
+        for payload in failure_payloads:
+            _print_task_json(payload, full_json=False)
+        return 1
     if not printed_any:
         for tid in watched_ids:
             info = inspect_job(tid)
@@ -576,6 +714,8 @@ async def _run_one_batch_item(
         perm_mode = args.permission_mode if raw_perm is None else raw_perm
         raw_backend = item.get("backend")
         item_backend = args.backend if raw_backend is None else raw_backend
+        if item_backend is None:
+            item_backend = _resolve_rule_backend(None, cwd)
         record = await _prepare_task_record(
             prompt,
             cwd,
@@ -856,7 +996,9 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
                     "ok": q_rc == 0,
                     "bin": qbin,
                     "version": qoder_ver,
-                    "recommended_min_version": ".".join(str(x) for x in RECOMMENDED_QODER_VERSION),
+                    "recommended_min_version": ".".join(
+                        str(x) for x in RECOMMENDED_QODER_VERSION
+                    ),
                     "default_model": qoder_impl.resolve_model(None),
                     "default_reasoning_effort": qoder_impl.resolve_reasoning_effort(None),
                     "warning": qoder_warning,
@@ -921,14 +1063,48 @@ async def _cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _cmd_setup(args: argparse.Namespace) -> int:
+async def _cmd_rules(args: argparse.Namespace) -> int:
+    action = getattr(args, "rules_action", None) or "list"
+    state_file = get_state_file_path()
+    if action == "add":
+        rules = upsert_path_rule(args.path, args.action)
+    elif action == "remove":
+        _removed, rules = remove_path_rule(args.path)
+    else:
+        rules = read_path_rules()
+    _print_json({"ok": True, "state_file": str(state_file), "path_rules": rules})
+    return 0
+
+
+def _callable_accepts_kwarg(func: Any, name: str) -> bool:
     try:
-        result = setup_brain(
-            args.brain,
-            with_mcp=args.with_mcp,
-            with_hooks=not getattr(args, "no_hooks", False),
-            dry_run=args.dry_run,
-        )
+        return name in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+async def _cmd_setup(args: argparse.Namespace) -> int:
+    dev = bool(getattr(args, "dev", False))
+    vscode_accepts_dev = _callable_accepts_kwarg(setup_vscode_extension, "dev")
+    brain_accepts_dev = _callable_accepts_kwarg(setup_brain, "dev")
+    try:
+        if args.brain == "vscode" and vscode_accepts_dev and not brain_accepts_dev:
+            result = setup_vscode_extension(dry_run=args.dry_run, dev=dev)
+        elif vscode_accepts_dev and brain_accepts_dev:
+            result = setup_brain(
+                args.brain,
+                with_mcp=args.with_mcp,
+                with_hooks=not getattr(args, "no_hooks", False),
+                dry_run=args.dry_run,
+                dev=dev,
+            )
+        else:
+            result = setup_brain(
+                args.brain,
+                with_mcp=args.with_mcp,
+                with_hooks=not getattr(args, "no_hooks", False),
+                dry_run=args.dry_run,
+            )
     except ValueError as exc:
         _print_json({"ok": False, "error": str(exc)})
         return 2
@@ -1228,6 +1404,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip installing runtime lifecycle hooks (antigravity).",
     )
     p_setup.add_argument("--dry-run", action="store_true", help="Preview changes without writing any files.")
+    p_setup.add_argument(
+        "--dev",
+        action="store_true",
+        help="Symlink local vscode-ligong/ directly for dev hot-reload (vscode target only).",
+    )
+
+    # ligong rules (per-directory routing policy)
+    p_rules = sub.add_parser(
+        "rules",
+        help="Inspect or edit directory-level routing rules (`disable` / `codex` / `qoder`).",
+    )
+    rules_sub = p_rules.add_subparsers(dest="rules_action")
+    rules_sub.add_parser("list", help="List configured directory routing rules.")
+    p_rules_add = rules_sub.add_parser("add", help="Add or update a directory routing rule.")
+    p_rules_add.add_argument("path", help="Directory path prefix or plain directory name (e.g. personal).")
+    p_rules_add.add_argument("action", choices=list(VALID_PATH_RULE_ACTIONS), help="Rule action.")
+    p_rules_remove = rules_sub.add_parser("remove", help="Remove a directory routing rule.")
+    p_rules_remove.add_argument("path", help="Rule path or directory name to remove.")
 
     # ligong on / off / mode (global switch)
     p_on = sub.add_parser(
@@ -1295,6 +1489,7 @@ def main(argv: list[str] | None = None) -> None:
         "doctor": _cmd_doctor,
         "stats": _cmd_stats,
         "setup": _cmd_setup,
+        "rules": _cmd_rules,
         "on": _cmd_on,
         "off": _cmd_off,
         "mode": _cmd_mode,

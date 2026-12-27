@@ -279,6 +279,11 @@ function activate(context) {
       case "openProgress":
         vscode.commands.executeCommand("ligong.openProgress", msg.filePath);
         break;
+      case "openDiff":
+        if (msg.taskId) {
+          vscode.commands.executeCommand("ligong.openDiff", msg.taskId);
+        }
+        break;
       case "mergeJobDirect":
         if (msg.taskId) executeWorktreeOpDirect("merge", msg.taskId);
         break;
@@ -564,6 +569,43 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ligong.showStats", async () => {
       await revealStudio({ expandStats: true });
+    }),
+    vscode.commands.registerCommand("ligong.openDiff", async (taskId) => {
+      if (!taskId) return;
+      const readJson = (filePath) => {
+        try {
+          return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, "utf8")) : null;
+        } catch {
+          return null;
+        }
+      };
+      const jobDir = path.join(runsDir, taskId);
+      const result = readJson(path.join(jobDir, "result.json"));
+      const meta = readJson(path.join(jobDir, "meta.json"));
+      const turnIncremental = Boolean(result && result.diff_scope === "turn_incremental");
+      let diffText = result && typeof result.git_diff === "string" ? result.git_diff : "";
+      if (!diffText.trim() && turnIncremental) {
+        vscode.window.showInformationMessage(
+          "本轮无新增改动（查看累计变更请运行 ligong review）"
+        );
+        return;
+      }
+      if (!diffText.trim() && meta && meta.worktree_path && meta.base_commit && fs.existsSync(meta.worktree_path)) {
+        diffText = await new Promise((resolve) => {
+          cp.execFile(
+            "git",
+            ["diff", meta.base_commit],
+            { cwd: meta.worktree_path, maxBuffer: 2 * 1024 * 1024 },
+            (err, stdout) => resolve(err ? "" : String(stdout || ""))
+          );
+        });
+      }
+      if (!diffText.trim()) {
+        vscode.window.showInformationMessage("该分支暂无可展示的 Diff");
+        return;
+      }
+      const doc = await vscode.workspace.openTextDocument({ content: diffText, language: "diff" });
+      await vscode.window.showTextDocument(doc, { preview: true });
     }),
     vscode.commands.registerCommand("ligong.mergeJob", async (taskId) => {
       if (!taskId) return;

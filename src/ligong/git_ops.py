@@ -58,6 +58,38 @@ async def get_git_toplevel(path: str) -> str | None:
     return out.removesuffix("\n") if rc == 0 and out else None
 
 
+def resolve_managed_repo_dir(cwd: str) -> str:
+    """Return the original repository directory when cwd is inside a managed worktree."""
+    try:
+        root = Path(cwd).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return cwd
+    for candidate in (root, *root.parents):
+        markers = [candidate / ".ligong-worktree.json"]
+        git_marker = candidate / ".git"
+        try:
+            if git_marker.is_file():
+                gitdir_line = git_marker.read_text(encoding="utf-8", errors="replace").strip()
+                if gitdir_line.startswith("gitdir:"):
+                    gitdir = Path(gitdir_line.split(":", 1)[1].strip())
+                    if not gitdir.is_absolute():
+                        gitdir = candidate / gitdir
+                    markers.append(gitdir.resolve() / "ligong.json")
+        except (OSError, ValueError):
+            pass
+        for marker in markers:
+            try:
+                if not marker.is_file():
+                    continue
+                info = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            repo = info.get("repo") if isinstance(info, dict) else None
+            if isinstance(repo, str) and repo.strip():
+                return repo
+    return cwd
+
+
 def sanitize_slug(name: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-.")
     return slug[:48].rstrip("-.") or uuid.uuid4().hex[:8]
@@ -173,9 +205,12 @@ async def claim_worktree(
         await _identity(data["repo"], str(root), data["branch"], claimant=task_id)
         if required and data["task_id"] != task_id:
             raise ValueError("Task no longer owns this worktree")
+        prev_review = data.get("review")
+        reviewed_tree = prev_review.get("tree") if isinstance(prev_review, dict) else None
+        had_review = bool(prev_review)
         data.update(task_id=task_id, review=None)
         atomic_write_json(manifest, data)
-        yield data
+        yield {**data, "_had_review": had_review, "reviewed_tree": reviewed_tree}
 
 
 async def snapshot(wt: str) -> dict[str, str]:

@@ -36,6 +36,7 @@ class TaskRecord:
     reasoning_effort: str | None = None
     base_commit: str | None = None
     review_tree: str | None = None
+    diff_scope: str | None = None
     read_only: bool = False
     output_dir: str | None = None
     detached: bool = False
@@ -229,6 +230,8 @@ class TaskRecord:
         )
         if self.result_file:
             data["result_file"] = self.result_file
+        if self.diff_scope:
+            data["diff_scope"] = self.diff_scope
         if self.status in ("timeout", "failed", "cancelled"):
             partial = self.accumulated_partial_text()
             if partial and not self.result:

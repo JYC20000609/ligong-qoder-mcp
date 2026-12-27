@@ -21,6 +21,7 @@ from ligong.setup import (
     set_global_mode,
     set_worker_preferences,
     setup_brain,
+    setup_vscode_extension,
     upsert_codex_mcp_toml,
     upsert_marked_block,
 )
@@ -276,6 +277,33 @@ class TestSetupBrain(unittest.TestCase):
         self.assertTrue(res["dry_run"])
         self.assertIn(".vsix", res["vsix"])
 
+    def test_vscode_dev_symlink_replaces_stale_extension(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        ext_src = repo_root / "vscode-ligong"
+        pkg = json.loads((ext_src / "package.json").read_text(encoding="utf-8"))
+        expected_name = f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}"
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            ext_root = home / ".vscode" / "extensions"
+            stale = ext_root / f"{pkg['publisher']}.{pkg['name']}-0.0.1"
+            stale.mkdir(parents=True)
+            (stale / "stale.txt").write_text("old", encoding="utf-8")
+
+            with mock.patch("pathlib.Path.home", return_value=home):
+                res = setup_vscode_extension(dev=True)
+
+            target = ext_root / expected_name
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["mode"], "dev-symlink")
+            self.assertEqual(res["target"], str(target))
+            self.assertEqual(res["source"], str(ext_src))
+            self.assertFalse(res["dry_run"])
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(target.resolve(), ext_src.resolve())
+            self.assertFalse(stale.exists())
+            self.assertFalse(stale.is_symlink())
+
     def test_worker_preferences_persist_across_mode_toggle_and_cli(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
@@ -353,6 +381,10 @@ class TestSetupBrain(unittest.TestCase):
             g_eco = (home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
             self.assertIn("Minimal-Brain Orchestrator (`eco`)", g_eco)
             self.assertIn("Pure Orchestrator (Brain ONLY)", g_eco)
+            self.assertIn(
+                "**Avoid Serial Chaining**: bundle investigation and deliverable generation into one worker pass",
+                g_eco,
+            )
             self.assertIn(
                 "Minimal-Brain Orchestrator (`eco`)",
                 (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"),

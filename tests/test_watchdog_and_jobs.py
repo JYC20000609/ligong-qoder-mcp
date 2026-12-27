@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import stat
@@ -9,8 +10,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from ligong import git_ops
 from ligong.cli import _cmd_doctor, _compact_task_payload, build_parser
-from ligong.jobs import format_event_line, inspect_job, list_jobs, stop_job, task_icon
+from ligong.engine import _make_child_preexec
+from ligong.git_ops import merge_worktree_branch, review_worktree
+from ligong.jobs import (
+    format_event_line,
+    inspect_job,
+    list_jobs,
+    prune_stale_active_markers,
+    stop_job,
+    task_icon,
+)
 from ligong.server import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
@@ -452,6 +463,284 @@ time.sleep(30)
         out = await _await_task_safely(rec, 1)
         self.assertEqual(out["status"], "cancelled")
 
+    async def test_managed_worktree_incremental_diff_but_review_and_merge_stay_cumulative(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            repo = tmp / "repo"
+            repo.mkdir()
+            await asyncio.to_thread(_init_git_repo, repo)
+
+            fake = _write_fake_qoder(
+                tmp,
+                "fake_spec_edit.py",
+                """
+import json, pathlib, sys
+spec = json.loads(sys.argv[-1])
+for name, content in spec.items():
+    pathlib.Path(name).write_text(content, encoding="utf-8")
+print(json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "edited"}), flush=True)
+""",
+            )
+            env = {
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "QODERCLI_BIN": str(fake),
+                "CODEX_BIN": "/nonexistent/codex",
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
+            }
+            large_a = "a line\n" * 3000
+
+            async def _run(prompt_spec: dict[str, str], cwd: str, *, use_worktree: bool, worktree_name=None):
+                rec = await _prepare_task_record(
+                    json.dumps(prompt_spec),
+                    str(cwd),
+                    use_worktree=use_worktree,
+                    worktree_name=worktree_name,
+                    model="TestModel",
+                )
+                await _execute_task(
+                    rec,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=30,
+                    idle_timeout_seconds=10,
+                    max_diff_chars=25000,
+                    no_edit_turns=0,
+                )
+                return rec
+
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(git_ops, "DEFAULT_WORKTREE_ROOT", tmp / "worktrees"),
+            ):
+                rec1 = await _run(
+                    {"a.py": large_a}, str(repo), use_worktree=True, worktree_name="incremental"
+                )
+                self.assertEqual(rec1.status, "completed")
+                self.assertEqual(rec1.diff_scope, "cumulative")
+                self.assertIn("a.py", rec1.git_diff)
+
+                rec2 = await _run({"z.py": "z content\n"}, rec1.worktree_path, use_worktree=False)
+                self.assertEqual(rec2.status, "completed")
+                self.assertEqual(rec2.diff_scope, "turn_incremental")
+                self.assertEqual(rec2.base_commit, rec1.base_commit)
+                self.assertIn("z.py", rec2.git_diff)
+                self.assertNotIn("a.py", rec2.git_diff)
+                self.assertIn("z.py", rec2.git_status)
+                self.assertNotIn("a.py", rec2.git_status)
+
+                rec3 = await _run({}, rec1.worktree_path, use_worktree=False)
+                self.assertEqual(rec3.status, "completed")
+                self.assertEqual(rec3.diff_scope, "turn_incremental")
+                self.assertEqual(rec3.git_diff, "")
+                self.assertEqual(rec3.git_status, "")
+
+                review = await review_worktree(
+                    str(repo), rec1.worktree_path, rec1.branch, rec3.task_id
+                )
+                self.assertIn("a.py", review["git_diff"])
+                self.assertIn("z.py", review["git_diff"])
+                merge = await merge_worktree_branch(
+                    str(repo), rec1.worktree_path, rec1.branch, cleanup=True
+                )
+                self.assertTrue(merge["ok"], merge)
+
+            self.assertEqual((repo / "a.py").read_text(encoding="utf-8"), large_a)
+            self.assertEqual((repo / "z.py").read_text(encoding="utf-8"), "z content\n")
+
+    async def test_managed_followup_falls_back_to_cumulative_after_manual_edit_and_timeout(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            repo = tmp / "repo"
+            repo.mkdir()
+            await asyncio.to_thread(_init_git_repo, repo)
+
+            fake_ok = _write_fake_qoder(
+                tmp,
+                "fake_ok_followup.py",
+                """
+import json, pathlib, sys
+spec = json.loads(sys.argv[-1])
+for name, content in spec.items():
+    pathlib.Path(name).write_text(content, encoding="utf-8")
+print(json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "edited"}), flush=True)
+""",
+            )
+            fake_hang = _write_fake_qoder(
+                tmp,
+                "fake_hang_followup.py",
+                """
+import json, pathlib, signal, sys, time
+signal.signal(signal.SIGINT, lambda s, f: sys.exit(130))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-dirty"}), flush=True)
+spec = json.loads(sys.argv[-1])
+for name, content in spec.items():
+    pathlib.Path(name).write_text(content, encoding="utf-8")
+time.sleep(30)
+""",
+            )
+            env_base = {
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "CODEX_BIN": "/nonexistent/codex",
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
+            }
+
+            async def _run(
+                fake: Path,
+                spec: dict[str, str],
+                cwd: str,
+                *,
+                use_worktree: bool,
+                worktree_name: str | None = None,
+                idle_timeout: float = 10,
+            ):
+                with mock.patch.dict(os.environ, {**env_base, "QODERCLI_BIN": str(fake)}):
+                    rec = await _prepare_task_record(
+                        json.dumps(spec),
+                        str(cwd),
+                        use_worktree=use_worktree,
+                        worktree_name=worktree_name,
+                        model="TestModel",
+                    )
+                    await _execute_task(
+                        rec,
+                        reasoning_effort="auto",
+                        permission_mode="bypass_permissions",
+                        resume_session_id=None,
+                        append_system_prompt=None,
+                        timeout_seconds=30,
+                        idle_timeout_seconds=idle_timeout,
+                        max_diff_chars=25000,
+                        no_edit_turns=0,
+                        grace_sigint_seconds=0.5,
+                        grace_sigterm_seconds=0.3,
+                    )
+                    return rec
+
+            with mock.patch.object(git_ops, "DEFAULT_WORKTREE_ROOT", tmp / "worktrees"):
+                rec1 = await _run(
+                    fake_ok,
+                    {"a.py": "a\n"},
+                    str(repo),
+                    use_worktree=True,
+                    worktree_name="manual-edit",
+                )
+                self.assertEqual(rec1.status, "completed")
+                self.assertEqual(rec1.diff_scope, "cumulative")
+                (Path(rec1.worktree_path) / "manual.py").write_text(
+                    "manual\n", encoding="utf-8"
+                )
+                rec2 = await _run(
+                    fake_ok, {"b.py": "b\n"}, rec1.worktree_path, use_worktree=False
+                )
+                self.assertEqual(rec2.status, "completed")
+                self.assertEqual(rec2.diff_scope, "cumulative")
+                self.assertIn("manual.py", rec2.git_diff)
+                self.assertIn("a.py", rec2.git_diff)
+                self.assertIn("b.py", rec2.git_diff)
+
+                rec_timeout = await _run(
+                    fake_hang,
+                    {"dirty.py": "dirty\n"},
+                    str(repo),
+                    use_worktree=True,
+                    worktree_name="dirty-timeout",
+                    idle_timeout=0.3,
+                )
+                self.assertEqual(rec_timeout.status, "timeout")
+                rec_follow = await _run(
+                    fake_ok,
+                    {"after.py": "after\n"},
+                    rec_timeout.worktree_path,
+                    use_worktree=False,
+                )
+                self.assertEqual(rec_follow.status, "completed")
+                self.assertEqual(rec_follow.diff_scope, "cumulative")
+                self.assertIn("dirty.py", rec_follow.git_diff)
+                self.assertIn("after.py", rec_follow.git_diff)
+
+    async def test_result_json_published_after_worktree_lock_release_and_done_event(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            repo = tmp / "repo"
+            repo.mkdir()
+            await asyncio.to_thread(_init_git_repo, repo)
+            fake = _write_fake_qoder(
+                tmp,
+                "fake_publish_order.py",
+                """
+import json, pathlib, sys
+spec = json.loads(sys.argv[-1])
+for name, content in spec.items():
+    pathlib.Path(name).write_text(content, encoding="utf-8")
+print(json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "ok"}), flush=True)
+""",
+            )
+            env = {
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "QODERCLI_BIN": str(fake),
+                "CODEX_BIN": "/nonexistent/codex",
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "LIGONG_STATS_FILE": str(tmp / "stats.jsonl"),
+            }
+            lock_state = {"held": False}
+            original_lock = git_ops._worktree_lock
+
+            @contextlib.asynccontextmanager
+            async def tracking_lock(wt: str):
+                async with original_lock(wt) as manifest:
+                    lock_state["held"] = True
+                    try:
+                        yield manifest
+                    finally:
+                        lock_state["held"] = False
+
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(git_ops, "DEFAULT_WORKTREE_ROOT", tmp / "worktrees"),
+                mock.patch.object(git_ops, "_worktree_lock", tracking_lock),
+            ):
+                rec = await _prepare_task_record(
+                    json.dumps({"a.py": "a\n"}),
+                    str(repo),
+                    use_worktree=True,
+                    worktree_name="publish-order",
+                    model="TestModel",
+                )
+                result_path = Path(rec.result_file)
+                observations: list[tuple[bool, bool]] = []
+
+                def _on_event(event: dict) -> None:
+                    if event.get("kind") == "done":
+                        observations.append((lock_state["held"], result_path.exists()))
+
+                rec._on_event = _on_event
+                await _execute_task(
+                    rec,
+                    reasoning_effort="auto",
+                    permission_mode="bypass_permissions",
+                    resume_session_id=None,
+                    append_system_prompt=None,
+                    timeout_seconds=30,
+                    idle_timeout_seconds=10,
+                    max_diff_chars=5000,
+                    no_edit_turns=0,
+                )
+                self.assertEqual(rec.status, "completed")
+                self.assertEqual(observations, [(False, False)])
+                self.assertTrue(result_path.is_file())
+                self.assertFalse(result_path.with_name("result.json.staged").exists())
+
 
 class TestDetachedJobsAndFixes(unittest.TestCase):
     def test_cli_defaults_and_detached_subcommands_parser(self) -> None:
@@ -652,6 +941,78 @@ print(json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "resul
             self.assertEqual(len(listed), 1)
             self.assertEqual(listed[0]["task_id"], task_id)
 
+    def test_prune_stale_active_markers_removes_dead_and_finished_only(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runs_dir = Path(d) / "runs"
+            active = runs_dir / ".active"
+            active.mkdir(parents=True)
+            live_pid = os.getpid()
+            dead_pid = 999_999_999
+
+            def _job(name: str, meta: dict | None, *, write_result: bool = False) -> None:
+                job_dir = runs_dir / name
+                job_dir.mkdir(parents=True, exist_ok=True)
+                if meta is not None:
+                    (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+                if write_result:
+                    (job_dir / "result.json").write_text(
+                        json.dumps({"status": "completed"}), encoding="utf-8"
+                    )
+                (active / name).write_text("", encoding="utf-8")
+
+            _job(
+                "q-finished",
+                {"status": "running", "worker_pid": live_pid},
+                write_result=True,
+            )
+            _job("q-dead", {"status": "running", "worker_pid": dead_pid})
+            _job("q-nometa", None)
+            _job("q-completed", {"status": "completed", "worker_pid": live_pid})
+            _job("q-live", {"status": "running", "worker_pid": live_pid})
+            _job("q-live-pid", {"status": "running", "pid": live_pid})
+            (active / "q-dir").mkdir()
+            try:
+                (active / "q-symlink").symlink_to(active / "q-live")
+            except OSError:
+                pass
+
+            removed = prune_stale_active_markers(runs_dir)
+            self.assertEqual(removed, 4)
+            for name in ("q-finished", "q-dead", "q-nometa", "q-completed"):
+                self.assertFalse((active / name).exists(), name)
+            for name in ("q-live", "q-live-pid"):
+                self.assertTrue((active / name).is_file(), name)
+            self.assertTrue((active / "q-dir").is_dir())
+            if (active / "q-symlink").is_symlink():
+                self.assertTrue((active / "q-symlink").is_symlink())
+
+            # list_jobs / inspect_job prune zombie markers on entry.
+            _job("q-auto-list", {"status": "running", "worker_pid": dead_pid})
+            list_jobs(limit=50, runs_dir=runs_dir)
+            self.assertFalse((active / "q-auto-list").exists())
+
+            _job("q-auto-inspect", {"status": "completed", "worker_pid": live_pid})
+            inspected = inspect_job("q-live", runs_dir=runs_dir)
+            self.assertEqual(inspected["status"], "running")
+            self.assertFalse((active / "q-auto-inspect").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX session preexec helper")
+    def test_make_child_preexec_spawns_in_fresh_session(self) -> None:
+        preexec = _make_child_preexec()
+        self.assertTrue(callable(preexec))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os; print(os.getsid(0) == os.getpid() and os.getpgrp() == os.getpid())",
+            ],
+            preexec_fn=preexec,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(proc.stdout.strip(), "True")
+
     def test_detached_stop_gracefully_terminates_hanging_worker(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
@@ -827,6 +1188,209 @@ time.sleep(60)
             full_data = json.loads(full_proc.stdout)
             self.assertIn("stderr", full_data)
             self.assertIn("worktree_path", full_data)
+
+    def test_compact_task_payload_truncates_large_result_without_touching_source(self) -> None:
+        big = "x" * 25000
+        with tempfile.TemporaryDirectory() as d:
+            result_file = Path(d) / "result.json"
+            result_file.write_text("{}", encoding="utf-8")
+            payload = {
+                "task_id": "q-1",
+                "status": "completed",
+                "result": big,
+                "result_file": str(result_file),
+            }
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIGONG_MAX_RESULT_CHARS", None)
+                compact = _compact_task_payload(payload)
+            self.assertTrue(compact["result_truncated"])
+            self.assertTrue(compact["result"].startswith("x" * 16000))
+            self.assertNotIn("x" * 16001, compact["result"])
+            self.assertIn("result truncated at 16000 chars", compact["result"])
+            self.assertIn("full output (25000 chars)", compact["result"])
+            self.assertIn(str(result_file), compact["result"])
+            self.assertEqual(compact["result_file"], str(result_file))
+            self.assertEqual(len(payload["result"]), 25000)
+
+            missing = dict(payload, result_file=str(Path(d) / "missing.json"))
+            with mock.patch.dict(os.environ, {"LIGONG_MAX_RESULT_CHARS": "100"}, clear=False):
+                compact_missing = _compact_task_payload(missing)
+            self.assertTrue(compact_missing["result_truncated"])
+            self.assertNotIn("result_file", compact_missing)
+            self.assertIn("(not persisted to disk)", compact_missing["result"])
+            self.assertNotIn("saved in", compact_missing["result"])
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LIGONG_MAX_RESULT_CHARS", None)
+            payload = {
+                "task_id": "q-1",
+                "status": "completed",
+                "result": big,
+                "result_file": "/tmp/example/result.json",
+            }
+        with mock.patch.dict(os.environ, {"LIGONG_MAX_RESULT_CHARS": "0"}, clear=False):
+            unlimited = _compact_task_payload(payload)
+        self.assertEqual(unlimited["result"], big)
+        self.assertNotIn("result_truncated", unlimited)
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            work_dir = tmp / "work"
+            work_dir.mkdir()
+            fake = _write_fake_qoder(
+                tmp,
+                "fake_big_result.py",
+                'import json\nprint(json.dumps({"type":"result","subtype":"success","num_turns":1,"result":"Z"*25000}), flush=True)\n',
+            )
+            env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env.pop("LIGONG_MAX_RESULT_CHARS", None)
+            env["LIGONG_DEFAULT_BACKEND"] = "qoder"
+            env["QODERCLI_BIN"] = str(fake)
+            env["CODEX_BIN"] = "/nonexistent/codex"
+            env["LIGONG_RUNS_DIR"] = str(runs_dir)
+            env["LIGONG_STATS_FILE"] = str(tmp / "stats.jsonl")
+
+            compact_proc = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "run", "--cwd", str(work_dir), "--no-worktree", "-q", "big"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            compact_data = json.loads(compact_proc.stdout)
+            self.assertTrue(compact_data["result_truncated"])
+            self.assertIn("result truncated at 16000 chars", compact_data["result"])
+            disk_result = json.loads(
+                Path(compact_data["result_file"]).read_text(encoding="utf-8")
+            )
+            self.assertEqual(disk_result["result"], "Z" * 25000)
+
+            full_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ligong.cli",
+                    "run",
+                    "--cwd",
+                    str(work_dir),
+                    "--no-worktree",
+                    "-q",
+                    "--full-json",
+                    "big",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            full_data = json.loads(full_proc.stdout)
+            self.assertEqual(full_data["result"], "Z" * 25000)
+            self.assertNotIn("result_truncated", full_data)
+
+    def test_compact_task_payload_bounds_structured_result_and_error(self) -> None:
+        structured = {"answer": "y" * 100, "items": [1, 2, 3]}
+        with mock.patch.dict(os.environ, {"LIGONG_MAX_RESULT_CHARS": "50"}, clear=False):
+            compact = _compact_task_payload(
+                {
+                    "task_id": "q-2",
+                    "status": "failed",
+                    "result": structured,
+                    "error": "e" * 100,
+                }
+            )
+            self.assertTrue(compact["result_truncated"])
+            self.assertIsInstance(compact["result"], str)
+            self.assertIn("result truncated at 50 chars", compact["result"])
+            self.assertIn("(not persisted to disk)", compact["result"])
+            self.assertIn("error truncated at 50 chars", compact["error"])
+            self.assertTrue(compact["error"].startswith("e" * 50))
+            self.assertEqual(len(structured["answer"]), 100)
+
+            small = _compact_task_payload({"result": [1, 2, 3]})
+            self.assertEqual(small["result"], [1, 2, 3])
+            self.assertNotIn("result_truncated", small)
+
+            compact_list = _compact_task_payload({"result": ["z" * 100]})
+            self.assertTrue(compact_list["result_truncated"])
+            self.assertIsInstance(compact_list["result"], str)
+            self.assertIn("result truncated at 50 chars", compact_list["result"])
+
+    def test_wait_and_watch_exit_nonzero_when_result_persistence_failed_with_live_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            runs_dir = tmp / "runs"
+            task_id = "q-failpersist"
+            job_dir = runs_dir / task_id
+            job_dir.mkdir(parents=True)
+            (runs_dir / ".active").mkdir()
+            error = "Cannot persist task result: disk full"
+            meta = {
+                "task_id": task_id,
+                "label": task_id,
+                "status": "failed",
+                "error": error,
+                "turns_completed": 3,
+                "started_at": 1000.0,
+                "finished_at": 1005.0,
+                "last_event_ts": 1005.0,
+                "pid": os.getpid(),
+                "worker_pid": os.getpid(),
+                "detached": True,
+                "job_dir": str(job_dir),
+                "progress_file": str(job_dir / "progress.md"),
+                "result_file": None,
+            }
+            (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            (job_dir / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "kind": "done",
+                        "status": "failed",
+                        "turns_completed": 3,
+                        "error": error,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env.pop("LIGONG_WORKER", None)
+            env["LIGONG_RUNS_DIR"] = str(runs_dir)
+
+            wait_proc = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "wait", task_id, "--poll-interval", "0.1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(wait_proc.returncode, 0)
+            waited = json.loads(wait_proc.stdout)
+            self.assertEqual(waited["status"], "failed")
+            self.assertIn("disk full", waited["error"])
+            self.assertEqual(waited["turns_completed"], 3)
+            self.assertFalse(waited["ok"])
+            self.assertNotIn("result_file", waited)
+
+            watch_proc = subprocess.run(
+                [sys.executable, "-m", "ligong.cli", "watch", task_id, "--poll-interval", "0.1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(watch_proc.returncode, 0)
+            self.assertIn("Cannot persist task result: disk full", watch_proc.stdout)
+            watched = json.loads(watch_proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(watched["status"], "failed")
+            self.assertEqual(watched["turns_completed"], 3)
+            self.assertIn("disk full", watched["error"])
+            self.assertFalse(watched["ok"])
+            self.assertNotIn("result_file", watched)
 
     def test_merge_and_clean_by_task_id_and_validation(self) -> None:
         with tempfile.TemporaryDirectory() as d:
