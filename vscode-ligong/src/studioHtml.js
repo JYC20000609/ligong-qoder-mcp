@@ -1007,12 +1007,16 @@ function buildStudioHtml(nonce) {
             <div class="row-sub">\${esc(j.taskId)} · \${esc(j.model)} · \${j.turns} 步\${j.sharedWorktreeCount > 1 ? ' · ' + j.sharedWorktreeCount + ' 单共用' : ''}</div>
           </div>
           <div class="btn-pair">
+            <button class="ghost-btn" data-diff="\${esc(j.taskId)}">Diff</button>
             <button class="ghost-btn primary" data-merge="\${esc(j.taskId)}">合并</button>
             <button class="ghost-btn danger" data-clean="\${esc(j.taskId)}">清理</button>
           </div>
         </div>\`).join('');
       wtList.querySelectorAll('[data-progress]').forEach((el) =>
         el.addEventListener('click', () => vscode.postMessage({ type: 'openProgress', filePath: el.getAttribute('data-progress') }))
+      );
+      wtList.querySelectorAll('[data-diff]').forEach((btn) =>
+        btn.addEventListener('click', () => vscode.postMessage({ type: 'openDiff', taskId: btn.getAttribute('data-diff') }))
       );
       wtList.querySelectorAll('[data-merge]').forEach((btn) => {
         const taskId = btn.getAttribute('data-merge');
