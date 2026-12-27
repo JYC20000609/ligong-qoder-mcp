@@ -903,15 +903,37 @@ def setup_brain(
     }
 
 
-def setup_vscode_extension(*, dry_run: bool = False) -> dict[str, Any]:
+def setup_vscode_extension(*, dry_run: bool = False, dev: bool = False) -> dict[str, Any]:
     """Package and install the bundled `vscode-ligong` status bar extension into VS Code / Cursor."""
     repo_root = Path(__file__).resolve().parent.parent.parent
     ext_dir = repo_root / "vscode-ligong"
-    packager = ext_dir / "scripts" / "package_vsix.py"
-    if not packager.is_file():
+    if not ext_dir.is_dir():
         raise ValueError(f"Bundled VS Code extension not found at {ext_dir}")
 
     pkg = json.loads((ext_dir / "package.json").read_text(encoding="utf-8"))
+
+    if dev:
+        ext_root = Path.home() / ".vscode" / "extensions"
+        target = ext_root / f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}"
+        if not dry_run:
+            ext_root.mkdir(parents=True, exist_ok=True)
+            for old in ext_root.glob(f"{pkg['publisher']}.{pkg['name']}-*"):
+                if old.is_symlink() or old.is_file():
+                    old.unlink()
+                elif old.is_dir():
+                    shutil.rmtree(old, ignore_errors=True)
+            target.symlink_to(ext_dir, target_is_directory=True)
+        return {
+            "ok": True,
+            "mode": "dev-symlink",
+            "target": str(target),
+            "source": str(ext_dir),
+            "dry_run": dry_run,
+        }
+
+    packager = ext_dir / "scripts" / "package_vsix.py"
+    if not packager.is_file():
+        raise ValueError(f"Bundled VS Code extension not found at {ext_dir}")
     vsix_path = ext_dir / f"{pkg['name']}-{pkg['version']}.vsix"
 
     editors: list[dict[str, Any]] = []

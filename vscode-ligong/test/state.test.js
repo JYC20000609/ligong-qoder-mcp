@@ -317,7 +317,9 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.match(html, /statsDrawer/);
   assert.doesNotMatch(html, /modelSelect/);
   assert.doesNotMatch(html, /赛博鲁班|不朽力神|枸杞|摸鱼|小剧场/);
+  assert.match(html, /data-diff/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
+  assert.match(extSrc, /ligong\.openDiff/);
   assert.doesNotMatch(extSrc, /createTerminal/);
 });

@@ -99,6 +99,11 @@
         "category": "Ligong"
       },
       {
+        "command": "ligong.openDiff",
+        "title": "Ligong: Preview Task Worktree Diff",
+        "category": "Ligong"
+      },
+      {
         "command": "ligong.mergeJob",
         "title": "Ligong: Merge Task Worktree",
         "category": "Ligong"
