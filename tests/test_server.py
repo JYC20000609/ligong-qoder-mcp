@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -18,6 +19,8 @@ from ligong.server import (
     _build_qoder_command,
     _ingest_stream_line,
     _parse_qoder_output,
+    _prepare_task_record,
+    _publish,
     _resolve_model,
     _resolve_reasoning_effort,
     _sanitize_slug,
@@ -279,6 +282,186 @@ class TestQoderMcpServer(unittest.TestCase):
             self.assertEqual(stored["profile"], "eco")
             self.assertEqual(stored["default_model"], "X")
             self.assertEqual(stored["path_rules"], [{"path": "/work/app", "action": "codex"}])
+
+    def test_prepare_task_record_respects_path_rules_and_explicit_backend_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            codex_dir = root / "codex_proj"
+            qoder_dir = root / "qoder_proj"
+            codex_dir.mkdir()
+            qoder_dir.mkdir()
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "path_rules": [
+                            {"path": str(codex_dir), "action": "codex"},
+                            {"path": str(qoder_dir), "action": "qoder"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "LIGONG_STATE_FILE": str(state_file),
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "CODEX_BIN": "/nonexistent/codex",
+                "QODERCLI_BIN": "/nonexistent/qodercli",
+            }
+
+            async def _prepare(cwd: Path, backend: str | None = None) -> TaskRecord:
+                return await _prepare_task_record(
+                    "p",
+                    str(cwd),
+                    use_worktree=False,
+                    worktree_name=None,
+                    model="TestModel",
+                    backend=backend,
+                )
+
+            with mock.patch.dict(os.environ, env, clear=False):
+                self.assertEqual(asyncio.run(_prepare(codex_dir)).backend, "codex")
+                self.assertEqual(asyncio.run(_prepare(qoder_dir)).backend, "qoder")
+                self.assertEqual(
+                    asyncio.run(_prepare(codex_dir, backend="qoder")).backend, "qoder"
+                )
+
+    def test_publish_replaces_result_after_done_event(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            job_dir = root / "runs" / "q-order"
+            job_dir.mkdir(parents=True)
+            result_file = job_dir / "result.json"
+            staged_file = job_dir / "result.json.staged"
+            rec = TaskRecord(
+                task_id="q-order",
+                prompt="p",
+                repo_dir=str(root),
+                exec_cwd=str(root),
+                job_dir=str(job_dir),
+                result_file=str(result_file),
+            )
+            seen_done = []
+
+            def _on_event(event: dict) -> None:
+                if event.get("kind") == "done":
+                    seen_done.append(
+                        (event["status"], result_file.exists(), staged_file.exists())
+                    )
+
+            rec._on_event = _on_event
+            with (
+                mock.patch("ligong.server.record_task_stats"),
+                mock.patch("ligong.tasks.read_antigravity_turn_tokens", return_value=None),
+            ):
+                _publish(rec, "completed")
+            self.assertEqual(seen_done, [("completed", False, True)])
+            self.assertTrue(result_file.is_file())
+            self.assertFalse(staged_file.exists())
+            data = json.loads(result_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], "completed")
+            meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["status"], "completed")
+
+    def test_publish_marks_failed_when_result_json_write_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            job_dir = root / "runs" / "q-fail"
+            job_dir.mkdir(parents=True)
+            active = root / "runs" / ".active"
+            active.mkdir()
+            (active / "q-fail").touch()
+            result_file = job_dir / "result.json"
+            rec = TaskRecord(
+                task_id="q-fail",
+                prompt="p",
+                repo_dir=str(root),
+                exec_cwd=str(root),
+                job_dir=str(job_dir),
+                result_file=str(result_file),
+            )
+            events = []
+            rec._on_event = events.append
+            stats = []
+            with (
+                mock.patch("ligong.server.atomic_write_json", side_effect=OSError("disk full")),
+                mock.patch(
+                    "ligong.server.record_task_stats",
+                    side_effect=lambda payload: stats.append(payload),
+                ),
+                mock.patch("ligong.tasks.read_antigravity_turn_tokens", return_value=None),
+            ):
+                _publish(rec, "completed")
+
+            done_events = [e for e in events if e.get("kind") == "done"]
+            self.assertEqual(len(done_events), 1)
+            self.assertEqual(done_events[0]["status"], "failed")
+            self.assertIn("disk full", done_events[0]["error"])
+            self.assertEqual(rec.status, "failed")
+            self.assertIn("Cannot persist task result", rec.error or "")
+            self.assertIsNone(rec.result_file)
+            self.assertNotIn("result_file", rec.to_full_dict())
+            self.assertEqual(len(stats), 1)
+            self.assertEqual(stats[0]["status"], "failed")
+            meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["status"], "failed")
+            self.assertIsNone(meta["result_file"])
+            self.assertIn("Cannot persist task result", meta["error"])
+            self.assertFalse(result_file.exists())
+            self.assertFalse((job_dir / "result.json.staged").exists())
+            self.assertFalse((active / "q-fail").exists())
+
+    def test_managed_worktree_followup_resolves_path_rules_from_original_repo(self) -> None:
+        from ligong import git_ops
+        from ligong.git_ops import resolve_managed_repo_dir
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo, check=True)
+            (repo / "base.txt").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "add", "base.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+            repo_resolved = str(repo.resolve())
+
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps({"path_rules": [{"path": repo_resolved, "action": "codex"}]}),
+                encoding="utf-8",
+            )
+            env = {
+                "LIGONG_STATE_FILE": str(state_file),
+                "LIGONG_DEFAULT_BACKEND": "qoder",
+                "CODEX_BIN": "/nonexistent/codex",
+                "QODERCLI_BIN": "/nonexistent/qodercli",
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(git_ops, "DEFAULT_WORKTREE_ROOT", root / "worktrees"),
+            ):
+                worktree_path, _branch = asyncio.run(
+                    git_ops.create_worktree(
+                        repo_resolved, "q-route01", worktree_name="routing", require_review=True
+                    )
+                )
+                nested = Path(worktree_path) / "src"
+                nested.mkdir()
+                self.assertEqual(resolve_managed_repo_dir(worktree_path), repo_resolved)
+                self.assertEqual(resolve_managed_repo_dir(str(nested)), repo_resolved)
+                self.assertEqual(cli_module._resolve_rule_backend(None, worktree_path), "codex")
+                record = asyncio.run(
+                    _prepare_task_record(
+                        "follow up",
+                        worktree_path,
+                        use_worktree=False,
+                        worktree_name=None,
+                        model="TestModel",
+                    )
+                )
+                self.assertEqual(record.backend, "codex")
 
     def test_cli_run_auto_routes_backend_from_path_rule_and_explicit_flag_wins(self) -> None:
         with tempfile.TemporaryDirectory() as d:
